@@ -95,7 +95,7 @@ class MovieLens(Dataset):
         movie_title = title[: year_start - 1].strip()
 
         # removing parenthesis (name of the film in other languages)
-        movie_title = [s.split(")")[-1] for s in movie_title.split("(")][0]
+        movie_title = next(s.split(")")[-1] for s in movie_title.split("("))
 
         # Reversing titles with X, The
         movie_title = movie_title.split(",")
@@ -114,7 +114,7 @@ class MovieLens(Dataset):
         movie_year = int(movie_year[1:-1])
         return movie_year
 
-    def entity_linking(self, df_item) -> pd.DataFrame():
+    def entity_linking(self, df_item) -> pd.DataFrame:
         q = queue.Queue()
         for idx, row in df_item[["movie_title", "movie_year", "item_id"]].iterrows():
             query = self.get_map_query(row["movie_title"], row["movie_year"])
@@ -154,12 +154,12 @@ class MovieLens(Dataset):
 
         params = {
             "name_regex": title,
-            "year_category": f"dbr:Category:{str(year)}_films",
+            "year_category": f"dbr:Category:{year!s}_films",
         }
         query = self.map_query_template.substitute(**params)
         return query
 
-    def enrich(self, df_map) -> pd.DataFrame():
+    def enrich(self, df_map) -> pd.DataFrame:
         df_map = df_map[df_map[self.map_fields["URI"]].notna()]
 
         q = queue.Queue()
@@ -225,7 +225,7 @@ class MovieLens100k(MovieLens):
             "occupation": "occupation::string",
         }
 
-    def load_item_data(self) -> pd.DataFrame():
+    def load_item_data(self) -> pd.DataFrame:
         # Reading item file of MovieLens100k dataset
         filename = os.path.join(self.input_path, "u.item")
         column_names = """movie id | movie title | release date | video release date |
@@ -257,7 +257,7 @@ class MovieLens100k(MovieLens):
 
         return df
 
-    def load_user_data(self) -> pd.DataFrame():
+    def load_user_data(self) -> pd.DataFrame:
         filename = os.path.join(self.input_path, "u.user")
         column_names = "user id | age | gender | occupation | zip code"
         column_names = [name.strip() for name in column_names.split("|")]
@@ -274,7 +274,7 @@ class MovieLens100k(MovieLens):
 
         return df
 
-    def load_rating_data(self) -> pd.DataFrame():
+    def load_rating_data(self) -> pd.DataFrame:
         filename = os.path.join(self.input_path, "u.data")
         column_names = "user id | item id | rating | timestamp"
         column_names = [name.strip() for name in column_names.split("|")]
@@ -322,7 +322,7 @@ class MovieLens1M(MovieLens):
             "Occupation": "occupation::string",
         }
 
-    def load_item_data(self) -> pd.DataFrame():
+    def load_item_data(self) -> pd.DataFrame:
         # Reading item file of MovieLens100k dataset
         filename = os.path.join(self.input_path, "movies.dat")
         column_names = "MovieID::Title::Genres"
@@ -346,7 +346,7 @@ class MovieLens1M(MovieLens):
 
         return df
 
-    def load_user_data(self) -> pd.DataFrame():
+    def load_user_data(self) -> pd.DataFrame:
         filename = os.path.join(self.input_path, "users.dat")
         column_names = "UserID::Gender::Age::Occupation::Zip-code"
         column_names = [name.strip() for name in column_names.split("::")]
@@ -365,7 +365,7 @@ class MovieLens1M(MovieLens):
 
         return df
 
-    def load_rating_data(self) -> pd.DataFrame():
+    def load_rating_data(self) -> pd.DataFrame:
         filename = os.path.join(self.input_path, "ratings.dat")
         column_names = "UserID::MovieID::Rating::Timestamp"
         column_names = [name.strip() for name in column_names.split("::")]

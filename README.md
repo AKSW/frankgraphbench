@@ -239,6 +239,25 @@ See the [config_files/](/config_files/) directory for more examples.
 Those are the currently supported pre-processing methods:
 * Binarize ratings.
 * Filtering by k-core
+* No preprocessing (a `none` no-op placeholder that applies nothing).
+
+They are configured through the `preprocess` directive of the experiment config file, an ordered list of methods applied to the dataset before the splitting step. Each entry specifies the `method` name and its `parameters`. Example:
+
+```yaml
+experiment:
+  # ...
+  preprocess:
+    - method: binarize # binarizes ratings: rating >= threshold becomes 1 (positive), the rest become 0
+      parameters:
+        threshold: 4
+    - method: filter_kcore # removes nodes connected to fewer than k edges
+      parameters:
+        k: 20
+        iterations: 1 # number of filtering iterations
+        target: user # user or item
+        n_workers: 4 # optional; parallel workers for the degree scan (default: a quarter of the cores)
+    - method: none # no-op: applies nothing; takes no parameters
+```
 
 ## Supported Splitting Methods
 
@@ -247,6 +266,30 @@ Currently the supported Splitting methods are:
 * Timestamp by Ratio
 * Fixed Timestamp
 * K-Fold
+
+They are configured through the `split` directive of the experiment config file, which specifies a `seed` for reproducibility, a mandatory `test` split, and an optional `validation` split. Each split selects a `method` and its parameters. Example:
+
+```yaml
+experiment:
+  # ...
+  split:
+    seed: 42
+    test:
+      method: random_by_ratio
+      level: global # global or user level splitting
+      p: 0.2 # test set proportion
+    validation:
+      method: random_by_ratio
+      level: global # global or user level splitting
+      p: 0.2
+```
+
+The parameters of each splitting method:
+
+* `random_by_ratio`: `p`, the test set proportion, and `level`, either **global** (a fraction of all ratings) or **user** (a fraction of each user's ratings). Both are mandatory.
+* `timestamp_by_ratio`: same parameters as `random_by_ratio`; the test split holds out the most recent ratings by timestamp, so the ratings file must have a `timestamp` column.
+* `fixed_timestamp`: `timestamp`, the only parameter; all ratings with a timestamp greater than this value go to the test split.
+* `k_fold`: `k`, the number of folds (at least 2), and `level`, either **global** or **user**. The experiment runs one fold per iteration, and this method does not support a `validation` split.
 
 ## Supported Evaluation Metrics
 

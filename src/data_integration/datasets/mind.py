@@ -1,9 +1,10 @@
 import os
 
-from ..dataset import Dataset
+import pandas as pd
 from tqdm import tqdm
 
-import pandas as pd
+from ..dataset import Dataset
+
 
 class MIND(Dataset):
     """

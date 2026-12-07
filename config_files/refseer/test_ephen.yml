@@ -1,0 +1,62 @@
+experiment:
+  dataset:
+    name: refseer
+    item: # infos related to item dataset (mandatory, at least item_id)
+      path: datasets/refseer/processed/item.csv
+      extra_features: # number columns don't work with translation model
+        - paper_id
+        - title
+        - abstract
+        - venue
+        - venue_type
+        - year
+        - authors
+    # features(columns) beside item_id to be used
+    user: # mandatory (at least user_id)
+      path: datasets/refseer/processed/user.csv
+      extra_features: # number columns don't work with translation model
+        - paper_id
+        - venue
+        - venue_type
+        - year
+        - authors
+    ratings: # mandatory (at least [user_id, item_id, rating])
+      path: datasets/refseer/processed/rating.csv
+      timestamp: False
+      # extra_features: # number columns don't work with translation model
+      #   - mask_context
+      #   - raw_context
+
+  preprocess:
+    - method: filter_kcore
+      parameters:
+        k: 5 # guarantees enough samples for for kfold
+        iterations: 1
+        target: user # user or rating
+
+  split:
+    seed: 42
+    test:
+      method: k_fold
+      k: 5
+      level: "user"
+
+  models:
+    - name: ePHEN
+      config:
+        save_weights: True
+      parameters:
+        embedding_model: Qwen/Qwen3-Embedding-0.6B
+        embed_with: abstract
+        iterations: 30
+        mi: 0.5
+
+  evaluation:
+    k: 100
+    relevance_threshold: 1
+    metrics: [F-score, recall, precision, MAP, nDCG]
+
+  report:
+    file: "experiment_results/refseer/test_refseer_ephen.csv"
+    execution_times:
+      file: "experiment_results/refseer/test_refseer_ephen_times.csv"

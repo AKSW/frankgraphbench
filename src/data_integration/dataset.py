@@ -1,13 +1,14 @@
 import os
 import queue
 import string
+from string import Template
+
 # import time
 import pandas as pd
-from string import Template
-from .datasets.worker import Worker
-
-from SPARQLWrapper import SPARQLWrapper, JSON
+from SPARQLWrapper import JSON, SPARQLWrapper
 from tqdm import tqdm
+
+from .datasets.worker import Worker
 
 MAX_RETRIES = 5
 
@@ -18,7 +19,6 @@ class EndpointQueryError(Exception):
     Propagated by the retrying ``_query`` helper so that an irrecoverable
     endpoint failure can be surfaced instead of being silently swallowed.
     """
-    pass
 
 
 class Dataset:
@@ -27,6 +27,8 @@ class Dataset:
         r"""
         Base class for Recommender System's datasets
         """
+        self.string_list_separator = "::"  # separator for string_list fields
+        
         self.input_path = input_path
         self.output_path = output_path
         self.n_workers = n_workers
@@ -169,7 +171,7 @@ class Dataset:
                 # time.sleep(2)
             except queue.Empty:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 print(f"Exception: {e}")
 
         return responses
@@ -189,7 +191,7 @@ class Dataset:
                sparql.setQuery(query)
                sparql.setReturnFormat(return_type)
                return sparql.query().convert()
-           except Exception as e:
+           except Exception as e:  # noqa: BLE001
                last_exception = e
                print(f"Query attempt {attempt}/{self.max_retries} failed: {e}")
 
