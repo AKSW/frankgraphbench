@@ -55,6 +55,7 @@ experiment:
         # Seed for the random walks (and Word2Vec init). Fixed so the sampled
         # walks and embeddings are reproducible run-to-run.
         seed: 42
+          
     - name: deepwalk_based
       config:
         save_weights: True
@@ -68,7 +69,7 @@ experiment:
         # Seed for the random walks (and Word2Vec init). Fixed so the sampled
         # walks and embeddings are reproducible run-to-run.
         seed: 42
-
+        walk_workers: 8
   evaluation:
     k: 25
     relevance_threshold: 1
