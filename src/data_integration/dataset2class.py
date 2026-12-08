@@ -47,4 +47,16 @@ dataset2class = {
         "submodule": "datasets.refseer",
         "class": "RefSeer"
     },
+    "acl": {
+        "submodule": "datasets.acl",
+        "class": "ACL"
+    },
+    "arxiv": {
+        "submodule": "datasets.arxiv",
+        "class": "ArXiv"
+    },
+    "peerread": {
+        "submodule": "datasets.peerread",
+        "class": "PeerRead"
+    },
 }
