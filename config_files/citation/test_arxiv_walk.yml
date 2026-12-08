@@ -70,6 +70,7 @@ experiment:
         # walks and embeddings are reproducible run-to-run.
         seed: 42
         walk_workers: 8
+
   evaluation:
     k: 25
     relevance_threshold: 1
