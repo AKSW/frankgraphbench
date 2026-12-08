@@ -20,6 +20,7 @@ class DeepWalkBased(Recommender):
             q : float = 1.0,
             embedding_size : int = 64,
             workers : int = 4,
+            walk_workers : int | None = None,
             window_size : int = 3,
             epochs: int = 1,
             learning_rate : float = 0.05,
@@ -33,6 +34,9 @@ class DeepWalkBased(Recommender):
         self.embedding_size = embedding_size
         self.p, self.q = p, q
         self.workers = workers
+        # Worker count for the random-walk phase (None: the walker picks its
+        # default). Distinct from ``workers``, which feeds Word2Vec training.
+        self.walk_workers = walk_workers
         self.window_size = window_size
         self.epochs = epochs
         self.learning_rate = learning_rate
@@ -108,6 +112,7 @@ class DeepWalkBased(Recommender):
             p=self.p,
             q=self.q,
             seed=self.seed,
+            workers=self.walk_workers,
         )
         print(f'Number of random walks: {len(self.walks)}')
 

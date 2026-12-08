@@ -47,6 +47,7 @@ class CoLaKG(Recommender):
             user_system_prompt: str,
             walk_len: int = 10,
             walk_seed: int = 42,
+            walk_workers: int | None = None,
             validate_frac: float = 0.01,
             validate_seed: int = 42,
             bpr_batch_size: int = 2048,
@@ -82,6 +83,9 @@ class CoLaKG(Recommender):
         self.user_system_prompt = user_system_prompt
         self.walk_len = walk_len
         self.walk_seed = walk_seed
+        # Worker count for the random-walk phase (None: the walker picks its
+        # default -- half the cores on the shared-memory fast path).
+        self.walk_workers = walk_workers
         # Split technique + seed that produced the disturbed training graph, set
         # in train() from G_train._split_signature. It is part of the *user*
         # cache key (user prompts are walks over that graph) but deliberately not
@@ -569,6 +573,7 @@ class CoLaKG(Recommender):
              walk_len=self.walk_len,
              start_nodes=users,
              seed=self.walk_seed,
+             workers=self.walk_workers,
         )
 
           # Map each walk back to its starting user node so that the LLM/embed

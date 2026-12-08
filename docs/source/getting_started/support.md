@@ -33,6 +33,7 @@ Currently the supported Recommender System models are:
     - `embedding_size`: embedding size, usually between 64 and 128.
     - `window_size`: word2vec window size, where it determines how many of the "words" within the walk length will impact the skipgram model calculation. Usually is a smaller value than the walk length.
     - `seed`: seed (default `42`) for the random walks and the Word2Vec initialization, so the sampled walks and resulting embeddings are reproducible run-to-run.
+    - `walk_workers`: (optional) number of worker processes for the random-walk phase. When omitted, the walker uses half of the available CPU cores if its shared-memory fast path is available, or a quarter otherwise (emitting a warning). The graph is shared with the workers through a shared-memory block and is never duplicated, so the memory footprint does not grow with the worker count, and the walks are identical for any worker count. Distinct from `workers`, which feeds the Word2Vec training.
 
 ### transE
 - TransE graph embedding + cosine similarity.
@@ -244,6 +245,7 @@ Currently the supported Recommender System models are:
     - `user_system_prompt`: system prompt sent to the LLM for user descriptions (mandatory, no default).
     - `walk_len`: length of the random walk used to build the user-centered prompt context.
     - `walk_seed`: seed (default `42`) for the user random walks, so the user prompts (and their cache) are reproducible run-to-run.
+    - `walk_workers`: (optional) number of worker processes for the user random-walk phase. When omitted, the walker uses half of the available CPU cores if its shared-memory fast path is available, or a quarter otherwise (emitting a warning). The graph is shared with the workers through a shared-memory block and is never duplicated, so the memory footprint does not grow with the worker count, and the walks are identical for any worker count.
     - `latent_dim_rec`: size of the learned LightGCN embedding (`latent_dim`).
     - `lightGCN_n_layers`: number of LightGCN propagation layers.
     - `semantic_hid_dim`: hidden dimension of the attention over semantic neighbors.
