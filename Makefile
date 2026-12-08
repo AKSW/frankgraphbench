@@ -42,3 +42,11 @@ experiment2:
 
 experiment3:
 	python3 framework.py -c 'config_files/test3.yml'
+
+# Docs: regenerate the benchmark results page from the result CSVs.
+# The generator is CWD-independent (it resolves paths from its own location),
+# so this works from the repository root where the Makefile lives.
+results:
+	python3 src/generate_results.py
+
+.PHONY: results
