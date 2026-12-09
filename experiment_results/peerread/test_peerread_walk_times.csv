@@ -1,3 +1,2 @@
 model,fold-1_execution_time,fold-2_execution_time,fold-3_execution_time,fold-4_execution_time,fold-5_execution_time,execution_time_mean,execution_time_std
-Node2Vec based model + cosine similarity;q=1.0;p=1.0;embedding_size=64 (CPU: AMD Ryzen 9 9900X 12-Core Processor; RAM: 31GB; GPUs: ['NVIDIA GeForce RTX 5070']),48.797754764556885,48.933910846710205,50.06234955787659,50.902782678604126,49.9420108795166,49.72776174545288,0.7789272267629368
-Node2Vec based model + cosine similarity;q=0.8;p=0.5;embedding_size=64 (CPU: AMD Ryzen 9 9900X 12-Core Processor; RAM: 31GB; GPUs: ['NVIDIA GeForce RTX 5070']),244.4674048423767,248.38108944892883,251.7264587879181,252.93830394744873,253.11192989349365,250.1250373840332,3.3000214093089975
+Node2Vec based model + cosine similarity;q=1.0;p=1.0;embedding_size=64 (CPU: Apple M3 Ultra; RAM: 256GB; GPUs: []),16.77123212814331,16.887205839157104,16.297168016433716,16.31774377822876,17.09590721130371,16.67385139465332,0.31680821975305834
