@@ -110,7 +110,7 @@ python3 src/data_integration.py -d 'ml-100k' -i 'datasets/ml-100k' -o 'datasets/
     -ci -cu -cr -map -enrich -w 8
 ```
 
-Check [Makefile](Makefile) for more examples.
+For convenience, the [Makefile](Makefile) wraps these commands as `make` targets (a secondary option).
 
 ## Supported datasets
 

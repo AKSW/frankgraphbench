@@ -90,7 +90,7 @@ python3 src/data_integration.py -d 'ml-100k' -i 'datasets/ml-100k' -o 'datasets/
     -ci -cu -cr -map -enrich -w 8
 ```
 
-Check [Makefile](https://github.com/AlvaroJoseLopes/Knowledge-Graph-aware-Recommender-Systems-with-DBpedia/blob/main/Makefile) for more examples.
+For convenience, the [Makefile](https://github.com/AKSW/frankgraphbench/blob/main/Makefile) wraps these commands as `make` targets (a secondary option).
 
 ### Framework
 
