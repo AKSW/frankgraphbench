@@ -56,20 +56,6 @@ experiment:
         # walks and embeddings are reproducible run-to-run.
         seed: 42
         walk_workers: 12
-    - name: deepwalk_based
-      config:
-        save_weights: True
-      parameters:
-        walk_len: 10
-        p: .5
-        q: .8
-        n_walks: 50
-        embedding_size: 64
-        epochs: 1
-        # Seed for the random walks (and Word2Vec init). Fixed so the sampled
-        # walks and embeddings are reproducible run-to-run.
-        seed: 42
-        walk_workers: 12
 
   evaluation:
     k: 25
