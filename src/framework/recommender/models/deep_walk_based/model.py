@@ -1,6 +1,6 @@
 from framework.dataloader.graph.node import UserNode
 from ...recommender import Recommender
-from ...utils.walker import parallel_random_walks
+from ...utils.walker import parallel_random_walks_streaming
 
 import numpy as np
 import networkx as nx
@@ -101,12 +101,16 @@ class DeepWalkBased(Recommender):
 
 
     def fit(self):
-        graph = self.G_train.convert_node_labels_to_integer()
-        # Seed the random walks so the sampled walks (and thus the Word2Vec
-        # training sequences) are reproducible run-to-run. The same ``seed`` is
-        # also passed to Word2Vec below.
-        self.walks = parallel_random_walks(
-            graph,
+        # Stream the walks into a memory-mapped corpus instead of
+        # materialising them as a list of lists: on large datasets the walk
+        # corpus -- not the graph -- is what exhausts RAM (hundreds of millions
+        # of walks). The walker runs on the original graph, so no relabelled
+        # copy is made; the corpus stores integer node indices and the
+        # embeddings are mapped back to the graph's Node objects below. The
+        # same ``seed`` seeds the walks and Word2Vec, so the run is
+        # reproducible.
+        corpus, index_map = parallel_random_walks_streaming(
+            self.G_train,
             n_walks=self.n_walks,
             walk_len=self.walk_len,
             p=self.p,
@@ -114,25 +118,31 @@ class DeepWalkBased(Recommender):
             seed=self.seed,
             workers=self.walk_workers,
         )
-        print(f'Number of random walks: {len(self.walks)}')
+        try:
+            print(f'Number of random walks: {len(corpus)}')
 
-        model = Word2Vec(
-            self.walks,
-            sg=1,
-            hs=1,
-            alpha=self.learning_rate,
-            epochs=self.epochs,
-            vector_size=self.embedding_size,
-            window=self.window_size,
-            min_count=self.min_count,
-            workers=self.workers,
-            seed=self.seed
-        )
+            model = Word2Vec(
+                corpus,
+                sg=1,
+                hs=1,
+                alpha=self.learning_rate,
+                epochs=self.epochs,
+                vector_size=self.embedding_size,
+                window=self.window_size,
+                min_count=self.min_count,
+                workers=self.workers,
+                seed=self.seed
+            )
 
-        for node in graph.nodes():
-            self._embedding[graph.nodes[node]['old_label']] = model.wv[node]
-        
-        # self.G_train.convert_back()
+            # The corpus vocabulary is keyed by integer node index; map each
+            # index back to its graph node. ``index_map`` is {node: index} in
+            # CSR order, so iterating it yields every node exactly once.
+            for node, index in index_map.items():
+                self._embedding[node] = model.wv[index]
+        finally:
+            # The corpus files are no longer needed once the embeddings are
+            # extracted; remove them (idempotent, and safe on error).
+            corpus.close()
     
     # def _convert_node_labels_to_integer(self, G):
     #     N = G.number_of_nodes()

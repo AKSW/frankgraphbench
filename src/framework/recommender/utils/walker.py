@@ -1,6 +1,9 @@
 # Code extracted from: https://raw.githubusercontent.com/benedekrozemberczki/karateclub/master/karateclub/utils/walker.py
 
+import atexit
+import os
 import random
+import tempfile
 import warnings
 from collections.abc import Callable
 from functools import partial
@@ -16,6 +19,10 @@ from tqdm import tqdm
 # the graph through a :mod:`multiprocessing.shared_memory` block instead.
 _SHARED_GRAPH = None
 _SHARED_START_NODES = None
+# Node -> integer index map for the streaming copy-on-write worker (the walk
+# corpus stores integer indices, so the label-based legacy workers need the
+# map to translate the walks they draw).
+_SHARED_INDEX_MAP = None
 
 
 def random_walks(graph, n_walks: int = 1, walk_len: int = 10, start_nodes=None,
@@ -740,3 +747,470 @@ class BiasedRandomWalker:
             for _ in range(self.walk_number):
                 walk_from_node = self.do_walk(node)
                 self.walks.append(walk_from_node)
+
+
+# ---------------------------------------------------------------------------
+# Streaming walk corpus: memory-mapped walks for memory-bounded training
+# ---------------------------------------------------------------------------
+
+# The walk corpus stores node indices as 32-bit integers (graphs here have far
+# fewer than 2^31 nodes) and pads every walk to ``walk_len + 1`` slots, so the
+# whole corpus is two flat numpy files on disk that any number of worker
+# processes can write into in place and gensim can stream back read-only.
+_WALKS_DTYPE = np.int32
+
+
+class WalkCorpus:
+    """A re-iterable, memory-mapped walk corpus compatible with gensim.
+
+    Wraps the two files written by :func:`parallel_random_walks_streaming` --
+    a ``(n_walks, walk_len + 1)`` int32 array of node indices and an
+    ``(n_walks,)`` int32 array of true walk lengths. Iterating yields each
+    walk as a plain ``list`` of integer node indices trimmed to its length.
+
+    The arrays live in memory-mapped files: they are page-cache resident and
+    evictable by the OS, so the corpus costs essentially no *process* RAM no
+    matter how many walks it holds -- which is what lets the DeepWalk /
+    Node2Vec pipeline train on hundreds of millions of walks without the
+    corpus itself blowing memory. The class is re-iterable (every ``__iter__``
+    call opens a fresh pass over the same files), so gensim can run any number
+    of epochs.
+
+    The backing files are removed by :meth:`close`; an :mod:`atexit` hook
+    calls it as a best-effort safety net so an abnormal exit does not leak
+    them. Callers that finish with the corpus should :meth:`close` it (the
+    DeepWalk model does, once the embeddings have been extracted).
+    """
+
+    def __init__(self, walks_path: str, lengths_path: str, n_walks: int,
+                 max_len: int, labels=None, own_dir: str | None = None):
+        self._walks_path = walks_path
+        self._lengths_path = lengths_path
+        self._n_walks = n_walks
+        self._max_len = max_len
+        # Directory created by ``mkdtemp`` for this corpus (if any): removed on
+        # close so repeated runs do not litter the temp directory with empty
+        # folders. ``None`` when the caller supplied ``out_dir`` (which we do
+        # not own and must not remove).
+        self._own_dir = own_dir
+        # The graph nodes in CSR index order (``labels[i]`` is the node stored
+        # as index ``i`` in the corpus). Kept for callers that want to map the
+        # integer embeddings back to graph nodes.
+        self.labels = labels
+        self._walks = np.memmap(walks_path, dtype=_WALKS_DTYPE, mode="r",
+                                shape=(n_walks, max_len))
+        self._lengths = np.memmap(lengths_path, dtype=_WALKS_DTYPE, mode="r",
+                                  shape=(n_walks,))
+        self._closed = False
+        atexit.register(self.close)
+
+    def __len__(self) -> int:
+        return self._n_walks
+
+    def __iter__(self):
+        walks = self._walks
+        lengths = self._lengths
+        n = self._n_walks
+
+        def _gen():
+            for i in range(n):
+                length = int(lengths[i])
+                yield walks[i, :length].tolist()
+
+        return _gen()
+
+    def close(self) -> None:
+        """Release the mappings and delete the backing files (idempotent)."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            del self._walks
+            del self._lengths
+        except AttributeError:
+            pass
+        for path in (self._walks_path, self._lengths_path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        if self._own_dir is not None:
+            try:
+                os.rmdir(self._own_dir)
+            except OSError:
+                pass
+
+
+def parallel_random_walks_streaming(graph, n_walks: int = 1, walk_len: int = 10,
+                                    start_nodes=None, p: float = 1.0, q: float = 1.0,
+                                    seed=None, workers=None, out_dir=None):
+    """Run truncated random walks across processes, streaming them to disk.
+
+    This is the memory-bounded counterpart of :func:`parallel_random_walks`
+    for the DeepWalk / Node2Vec pipeline, where the walk corpus -- not the
+    graph -- is what exhausts RAM on large datasets. The walks are written
+    straight into two memory-mapped int32 files (node indices + true lengths)
+    by the worker processes, so the corpus is never materialised as a list of
+    Python lists in the parent or the workers: its resident cost is the OS
+    page cache, which the kernel evicts under pressure.
+
+    It returns a :class:`WalkCorpus` -- a re-iterable, gensim-compatible
+    sequence of walks -- plus the ``{node: index}`` map that lets the caller
+    translate the integer embeddings back to graph nodes. The walks themselves
+    are **identical** to those of :func:`parallel_random_walks` for the same
+    arguments: same per-node seeding (``(seed, node position)``), same
+    neighbour order, same worker-count independence, same output order
+    (``start_nodes`` order, ``n_walks`` per node). Only the *representation*
+    differs -- integer indices in a memmap instead of label lists in memory.
+
+    Every execution path writes to the files in place: the shared-memory fast
+    path (workers read a CSR block and draw index walks), the legacy
+    copy-on-write and pickled paths (workers draw label walks and translate
+    them), and the in-process fallback. When the shared-memory block is
+    unavailable the same :class:`RuntimeWarning` as
+    :func:`parallel_random_walks` is emitted and the legacy paths take over --
+    they still stream, they just may duplicate the *graph* in the workers.
+
+    :param graph: a NetworkX graph (undirected, weighted or unweighted)
+    :param n_walks: number of walks to sample from each start node
+    :param walk_len: number of hops per walk; a walk stops early at a dead end
+    :param start_nodes: optional iterable of start nodes; defaults to every node
+    :param p: return parameter of the Node2Vec second-order walk
+    :param q: in-out parameter of the Node2Vec second-order walk
+    :param seed: optional integer seed; ``None`` leaves the order nondeterministic
+    :param workers: number of worker processes (defaults as in
+        :func:`parallel_random_walks`)
+    :param out_dir: directory for the corpus files; defaults to a fresh
+        :mod:`tempfile` directory. On systems whose temp directory is
+        RAM-backed (``tmpfs``), point this at real disk so the corpus does not
+        come back into memory.
+    :return: ``(WalkCorpus, index_map)`` where ``index_map`` maps each graph
+        node to the integer index stored for it in the corpus
+    """
+    if start_nodes is None:
+        start_nodes = list(graph.nodes())
+    start_nodes = list(start_nodes)
+
+    if workers is not None and (
+            isinstance(workers, bool) or not isinstance(workers, int) or workers < 1):
+        raise ValueError(
+            f"parallel_random_walks_streaming: workers must be a positive integer, "
+            f"got {workers!r}")
+
+    biased = p != 1.0 or q != 1.0
+    n_walks_total = len(start_nodes) * n_walks
+    max_len = walk_len + 1
+
+    # The corpus stores CSR node indices; this is the same map the shared-memory
+    # fast path builds internally (``labels`` in graph-node order), so the
+    # legacy label-based workers can translate their walks into it.
+    labels = list(graph.nodes())
+    index_map = {node: i for i, node in enumerate(labels)}
+
+    if out_dir is None:
+        out_dir = tempfile.mkdtemp(prefix="frankgraph_walks_")
+        own_dir = out_dir
+    else:
+        os.makedirs(out_dir, exist_ok=True)
+        own_dir = None
+    walks_path = os.path.join(out_dir, "walks.dat")
+    lengths_path = os.path.join(out_dir, "lengths.dat")
+
+    # Create the backing files at their final size; the workers (or this
+    # process, for the in-process fallback) write into them in place.
+    _create_walk_files(walks_path, lengths_path, n_walks_total, max_len)
+
+    try:
+        _dispatch_walks_streaming(
+            graph, start_nodes, n_walks, walk_len, p, q, biased, seed,
+            workers, walks_path, lengths_path, n_walks_total, max_len, index_map)
+    except BaseException:
+        _unlink_walk_files(walks_path, lengths_path)
+        if own_dir is not None:
+            try:
+                os.rmdir(out_dir)
+            except OSError:
+                pass
+        raise
+
+    corpus = WalkCorpus(walks_path, lengths_path, n_walks_total, max_len,
+                        labels, own_dir=own_dir)
+    return corpus, index_map
+
+
+def _create_walk_files(walks_path: str, lengths_path: str, n_walks: int, max_len: int):
+    """Create the two corpus files at their final size (zero-filled)."""
+    walks = np.memmap(walks_path, dtype=_WALKS_DTYPE, mode="w+",
+                      shape=(n_walks, max_len))
+    lengths = np.memmap(lengths_path, dtype=_WALKS_DTYPE, mode="w+", shape=(n_walks,))
+    # Release the views so the workers can re-open the files without exporting
+    # pointers that would make a later close() raise.
+    del walks, lengths
+
+
+def _unlink_walk_files(walks_path: str, lengths_path: str):
+    for path in (walks_path, lengths_path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _dispatch_walks_streaming(graph, start_nodes, n_walks, walk_len, p, q, biased,
+                              seed, workers, walks_path, lengths_path,
+                              n_walks_total, max_len, index_map):
+    """Fan the walk generation out over whichever path is available.
+
+    Mirrors the path selection of :func:`parallel_random_walks` (shared-memory
+    fast path, then the legacy copy-on-write / pickled paths, then the
+    in-process fallback); every path writes the walks into the corpus files in
+    place rather than returning them.
+    """
+    global _SHARED_GRAPH, _SHARED_START_NODES, _SHARED_INDEX_MAP
+
+    # Fast path: shared-memory CSR block, workers draw index walks directly.
+    if (workers is None or workers >= 2) and len(start_nodes) >= 2:
+        budget = workers if workers is not None else _shared_default_workers()
+        if budget >= 2:
+            shared = _try_shared_walk_block(graph, start_nodes, biased)
+            if shared is not None:
+                try:
+                    _run_shared_walk_pool_streaming(
+                        shared, start_nodes, n_walks, walk_len, p, q, biased,
+                        seed, budget, walks_path, lengths_path,
+                        n_walks_total, max_len)
+                finally:
+                    _close_and_unlink(shared["shm"])
+                return
+
+    # Legacy paths: without the shared block the graph may be duplicated in
+    # every worker, so the default budget stays at a quarter of the cores.
+    if workers is None:
+        workers = _legacy_default_workers()
+
+    if workers < 2 or len(start_nodes) < 2:
+        _write_walks_in_process(
+            graph, start_nodes, n_walks, walk_len, p, q, biased, seed,
+            walks_path, lengths_path, n_walks_total, max_len, index_map)
+        return
+
+    import multiprocess  # lazy: keeps the module importable without the dependency
+
+    n = len(start_nodes)
+    chunk_size = max((n + workers - 1) // workers, 1)
+    tasks = [
+        (i * chunk_size, min((i + 1) * chunk_size, n), n_walks, walk_len,
+         p, q, biased, seed, i * chunk_size,
+         walks_path, lengths_path, n_walks_total, max_len)
+        for i in range(workers)
+    ]
+
+    start_method = multiprocess.get_start_method(allow_none=True)
+    if start_method == "fork" or start_method is None:
+        # Copy-on-write: the graph, start nodes and index map are published as
+        # parent-side globals that ``fork`` children inherit; task args carry
+        # only the integer ranges and the corpus file paths.
+        _SHARED_GRAPH = graph
+        _SHARED_START_NODES = start_nodes
+        _SHARED_INDEX_MAP = index_map
+        worker = _cow_walk_worker_stream
+    else:
+        # Non-fork start method: children do not inherit the parent's address
+        # space, so the graph, start nodes and index map ship inside the
+        # (pickled) task args instead.
+        _SHARED_GRAPH = None
+        _SHARED_START_NODES = None
+        _SHARED_INDEX_MAP = None
+        tasks = [(graph, start_nodes, index_map, *task) for task in tasks]
+        worker = _pickled_walk_worker_stream
+
+    with multiprocess.Pool(workers) as pool:
+        counts = list(
+            tqdm(pool.map(worker, tasks), total=len(tasks),
+                 desc="running random walks (parallel, streaming)"))
+
+    # Drop the shared references so the graph can be garbage-collected after
+    # the pool is torn down.
+    _SHARED_GRAPH = None
+    _SHARED_START_NODES = None
+    _SHARED_INDEX_MAP = None
+
+    total = sum(counts)
+    if total != n_walks_total:
+        raise RuntimeError(
+            f"parallel_random_walks_streaming: workers wrote {total} walks, "
+            f"expected {n_walks_total}")
+
+
+def _run_shared_walk_pool_streaming(shared, start_nodes, n_walks, walk_len, p, q,
+                                    biased, seed, workers, walks_path, lengths_path,
+                                    n_walks_total, max_len):
+    """Fan the walks out over a pool whose workers write the corpus in place."""
+    import multiprocess  # lazy: keeps the module importable without the dep
+
+    n = len(start_nodes)
+    chunk_size = max((n + workers - 1) // workers, 1)
+    tasks = [
+        (shared["name"], shared["n_nodes"], n, biased,
+         i * chunk_size, min((i + 1) * chunk_size, n),
+         n_walks, walk_len, p, q, seed,
+         walks_path, lengths_path, n_walks_total, max_len)
+        for i in range(workers)
+    ]
+
+    with multiprocess.Pool(workers) as pool:
+        counts = list(
+            tqdm(pool.map(_shm_walk_worker_stream, tasks), total=len(tasks),
+                 desc="running random walks (parallel, streaming)"))
+
+    total = sum(counts)
+    if total != n_walks_total:
+        raise RuntimeError(
+            f"parallel_random_walks_streaming: workers wrote {total} walks, "
+            f"expected {n_walks_total}")
+
+
+def _open_walk_files_for_write(walks_path: str, lengths_path: str,
+                               n_walks_total: int, max_len: int):
+    """Open the corpus files for in-place writing by a worker / this process."""
+    walks = np.memmap(walks_path, dtype=_WALKS_DTYPE, mode="r+",
+                      shape=(n_walks_total, max_len))
+    lengths = np.memmap(lengths_path, dtype=_WALKS_DTYPE, mode="r+",
+                        shape=(n_walks_total,))
+    return walks, lengths
+
+
+def _shm_walk_worker_stream(task):
+    """Shared-memory streaming worker: draw index walks, write them in place.
+
+    Twin of :func:`_shm_walk_worker` that writes each walk into the memory-
+    mapped corpus (row ``pos * n_walks + j``) instead of returning it, so the
+    walks never cross the IPC boundary. Returns the number of walks written.
+    """
+    (name, n_nodes, n_starts, biased, start, end,
+     n_walks, walk_len, p, q, seed,
+     walks_path, lengths_path, n_walks_total, max_len) = task
+    from multiprocessing import shared_memory
+    shm = shared_memory.SharedMemory(name=name)
+    indptr = indices = weights = starts = None
+    walks = lengths = None
+    try:
+        indptr = np.frombuffer(shm.buf, dtype=np.int64, count=n_nodes + 1)
+        n_edges = int(indptr[n_nodes])
+        off_indices = (n_nodes + 1) * 8
+        off_weights = off_indices + n_edges * 8
+        off_starts = off_weights + (n_edges * 8 if biased else 0)
+        indices = np.frombuffer(
+            shm.buf[off_indices:off_indices + n_edges * 8], dtype=np.int64)
+        weights = (np.frombuffer(
+            shm.buf[off_weights:off_weights + n_edges * 8], dtype=np.float64)
+                   if biased else None)
+        starts = np.frombuffer(
+            shm.buf[off_starts:off_starts + n_starts * 8], dtype=np.int64)
+
+        walks, lengths = _open_walk_files_for_write(
+            walks_path, lengths_path, n_walks_total, max_len)
+
+        count = 0
+        row = start * n_walks
+        for pos in range(start, end):
+            rng = _node_rng(seed, pos)
+            node = int(starts[pos])
+            for _ in range(n_walks):
+                walk = _do_walk_shared(indptr, indices, weights, node,
+                                       walk_len, biased, p, q, rng)
+                length = len(walk)
+                walks[row, :length] = walk
+                lengths[row] = length
+                row += 1
+                count += 1
+        walks.flush()
+        lengths.flush()
+        return count
+    finally:
+        indptr = indices = weights = starts = None
+        walks = lengths = None
+        shm.close()
+
+
+def _cow_walk_worker_stream(task):
+    """Copy-on-write streaming worker: draw label walks, translate, write.
+
+    Reads the graph, start nodes and index map from the parent-side globals
+    ``_SHARED_GRAPH`` / ``_SHARED_START_NODES`` / ``_SHARED_INDEX_MAP``
+    (inherited by ``fork`` children copy-on-write) and writes each walk into
+    the memory-mapped corpus. Returns the number of walks written.
+    """
+    (start, end, n_walks, walk_len, p, q, biased, seed, offset,
+     walks_path, lengths_path, n_walks_total, max_len) = task
+    nodes = _SHARED_START_NODES[start:end]
+    index_map = _SHARED_INDEX_MAP
+    walks, lengths = _open_walk_files_for_write(
+        walks_path, lengths_path, n_walks_total, max_len)
+    count = 0
+    row = start * n_walks
+    for local, node in enumerate(nodes):
+        rng = _node_rng(seed, offset + local)
+        for _ in range(n_walks):
+            walk = _do_walk(_SHARED_GRAPH, node, walk_len, p, q, biased, rng)
+            length = len(walk)
+            walks[row, :length] = [index_map[x] for x in walk]
+            lengths[row] = length
+            row += 1
+            count += 1
+    walks.flush()
+    lengths.flush()
+    return count
+
+
+def _pickled_walk_worker_stream(task):
+    """Pickled-argument streaming worker for non-``fork`` start methods.
+
+    The graph, start nodes and index map arrive inside the task tuple instead
+    of via the shared globals; the walks are written into the memory-mapped
+    corpus. Returns the number of walks written.
+    """
+    (graph, start_nodes, index_map, start, end, n_walks, walk_len,
+     p, q, biased, seed, offset,
+     walks_path, lengths_path, n_walks_total, max_len) = task
+    nodes = start_nodes[start:end]
+    walks, lengths = _open_walk_files_for_write(
+        walks_path, lengths_path, n_walks_total, max_len)
+    count = 0
+    row = start * n_walks
+    for local, node in enumerate(nodes):
+        rng = _node_rng(seed, offset + local)
+        for _ in range(n_walks):
+            walk = _do_walk(graph, node, walk_len, p, q, biased, rng)
+            length = len(walk)
+            walks[row, :length] = [index_map[x] for x in walk]
+            lengths[row] = length
+            row += 1
+            count += 1
+    walks.flush()
+    lengths.flush()
+    return count
+
+
+def _write_walks_in_process(graph, start_nodes, n_walks, walk_len, p, q, biased,
+                            seed, walks_path, lengths_path, n_walks_total,
+                            max_len, index_map):
+    """In-process streaming fallback (fewer than two workers / start nodes).
+
+    Draws the walks with the same per-node-seeded loop as
+    :func:`_walks_for_nodes` and writes them straight into the corpus, so even
+    the sequential fallback never materialises the walk list.
+    """
+    walks, lengths = _open_walk_files_for_write(
+        walks_path, lengths_path, n_walks_total, max_len)
+    row = 0
+    for pos, node in enumerate(start_nodes):
+        rng = _node_rng(seed, pos)
+        for _ in range(n_walks):
+            walk = _do_walk(graph, node, walk_len, p, q, biased, rng)
+            length = len(walk)
+            walks[row, :length] = [index_map[x] for x in walk]
+            lengths[row] = length
+            row += 1
+    walks.flush()
+    lengths.flush()

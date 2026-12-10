@@ -1,4 +1,4 @@
-"""Parity checks for the shared-memory walker fast path.
+"""Parity checks for the shared-memory walker fast path and the streaming corpus.
 
 Run with::
 
@@ -12,6 +12,12 @@ produces walks identical to the in-process sequential core for the same seed,
 independent of the worker count, that the shared-memory fast path is the one
 actually used on this platform, and that unsupported graphs degrade to the
 legacy paths with a ``RuntimeWarning``.
+
+The streaming checks assert the same guarantees for
+``parallel_random_walks_streaming``: its memory-mapped :class:`WalkCorpus`
+maps back (through the graph's node order) to exactly the walks of the list
+API, for any worker count and reproducibly for a fixed seed, and that
+``WalkCorpus.close`` removes the backing files.
 """
 
 import sys
@@ -28,7 +34,10 @@ if __package__ in (None, ""):
 
 from framework.dataloader.graph.graph import Graph
 from framework.dataloader.graph.node import ItemNode, UserNode
-from framework.recommender.utils.walker import parallel_random_walks
+from framework.recommender.utils.walker import (
+    parallel_random_walks,
+    parallel_random_walks_streaming,
+)
 
 
 def _random_graph(n_connected=36, weighted=False, seed=7):
@@ -153,6 +162,98 @@ def _check_workers_validation():
     print("  ok: invalid worker counts are rejected")
 
 
+def _materialize(corpus, labels):
+    """Map a streamed corpus back to label walks (indices -> graph nodes)."""
+    return [[labels[i] for i in walk] for walk in corpus]
+
+
+def _check_streaming_parity(name, G, start_nodes, **kwargs):
+    """``parallel_random_walks_streaming`` must equal the list API exactly.
+
+    The corpus stores integer node indices; mapping them back through the
+    graph's node order must reproduce the label walks of
+    :func:`parallel_random_walks` for the same seed and any worker count, and
+    :meth:`WalkCorpus.close` must remove the backing files.
+    """
+    import os
+
+    kwargs = {"seed": 42, **kwargs}
+    walk_len = kwargs.get("walk_len", 10)
+    n_walks = kwargs.get("n_walks", 1)
+
+    sequential = parallel_random_walks(G, start_nodes=start_nodes,
+                                       workers=1, **kwargs)
+    labels = list(G.nodes())
+
+    corpus, index_map = parallel_random_walks_streaming(
+        G, start_nodes=start_nodes, workers=None, **kwargs)
+    paths = (corpus._walks_path, corpus._lengths_path)
+    try:
+        streamed = _materialize(corpus, labels)
+        assert len(streamed) == len(start_nodes) * n_walks, \
+            f"{name}: streaming walk count mismatch"
+        for i, walk in enumerate(streamed):
+            assert walk[0] == start_nodes[i // n_walks], f"{name}: bad start node"
+            assert 1 <= len(walk) <= walk_len + 1, f"{name}: bad walk length"
+    finally:
+        corpus.close()
+
+    assert streamed == sequential, f"{name}: streaming != sequential core"
+    for path in paths:
+        assert not os.path.exists(path), f"{name}: corpus file {path} survived close()"
+
+    # Worker-count independence and reproducibility, same as the list API.
+    corpus3, _ = parallel_random_walks_streaming(
+        G, start_nodes=start_nodes, workers=3, **kwargs)
+    try:
+        streamed3 = _materialize(corpus3, labels)
+    finally:
+        corpus3.close()
+    assert streamed3 == sequential, f"{name}: 3-worker streaming != sequential core"
+
+    corpus_again, _ = parallel_random_walks_streaming(
+        G, start_nodes=start_nodes, workers=None, **kwargs)
+    try:
+        streamed_again = _materialize(corpus_again, labels)
+    finally:
+        corpus_again.close()
+    assert streamed_again == streamed, f"{name}: streaming not reproducible for the same seed"
+    print(f"  ok: {name} (streaming)")
+
+
+def _check_streaming_directed_fallback():
+    """A DiGraph degrades the streaming fast path too: warn, same result."""
+    G = nx.DiGraph()
+    G.add_edges_from([(0, 1), (1, 2), (2, 0), (0, 3)])
+    G.add_node(4)  # isolated: dead end
+    start_nodes = [0, 1, 2, 3, 4]
+    sequential = parallel_random_walks(G, start_nodes=start_nodes,
+                                       seed=42, workers=1)
+    labels = list(G.nodes())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        corpus, _ = parallel_random_walks_streaming(
+            G, start_nodes=start_nodes, seed=42, workers=None)
+    try:
+        streamed = _materialize(corpus, labels)
+    finally:
+        corpus.close()
+    assert _degradations(caught), "expected a RuntimeWarning for a DiGraph"
+    assert streamed == sequential, "directed streaming fallback != sequential core"
+    print("  ok: directed graph degrades with a warning (streaming)")
+
+
+def _check_streaming_workers_validation():
+    for bad in (0, -1, True, 2.5, "4"):
+        try:
+            parallel_random_walks_streaming(_random_graph(), workers=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"workers={bad!r} was not rejected")
+    print("  ok: invalid worker counts are rejected (streaming)")
+
+
 def main():
     print("walker parity checks")
     base = _random_graph()
@@ -172,6 +273,20 @@ def main():
                   users, n_walks=1, walk_len=5)
     _check_directed_fallback()
     _check_workers_validation()
+
+    print("streaming walker parity checks")
+    _check_streaming_parity("first-order, unweighted", base, list(base.nodes()),
+                            n_walks=2, walk_len=6)
+    _check_streaming_parity("first-order, subset of start nodes", base,
+                            list(base.nodes())[:7], n_walks=3, walk_len=10)
+    _check_streaming_parity("biased (p=0.7, q=1.4), unweighted", base,
+                            list(base.nodes()), n_walks=2, walk_len=6, p=0.7, q=1.4)
+    _check_streaming_parity("string labels", _string_labelled(base),
+                            [f"n{u}" for u in base.nodes()], n_walks=2, walk_len=6)
+    _check_streaming_parity("framework Graph with Node objects (CoLaKG shape)", fw,
+                            users, n_walks=1, walk_len=5)
+    _check_streaming_directed_fallback()
+    _check_streaming_workers_validation()
     print("all walker parity checks passed")
 
 

@@ -21,7 +21,35 @@ class Graph(nx.Graph):
         self.item_nodes = set()
         self.user_nodes = set()
         self.rating_edges = defaultdict(set)  # { user: Set([items]) }
-        self.rating_item2users = defaultdict(set)  # { item: Set([users]) }
+        # { item: Set([users]) } -- built lazily on first access (see the
+        # ``rating_item2users`` property): the mirror duplicates the rating
+        # adjacency that networkx already holds, so materialising it eagerly
+        # wastes hundreds of MiB on large graphs that never query it (e.g.
+        # user-target k-core filtering never touches the item side).
+        self._rating_item2users = None
+
+    @property
+    def rating_item2users(self):
+        """The item -> users mirror of the rating adjacency, built lazily.
+
+        The mirror is derived from :attr:`rating_edges` on first access and
+        cached; every mutation path (:meth:`add_edge`, :meth:`remove_edge`,
+        :meth:`remove_node`, :meth:`remove_nodes`) keeps the cached mirror in
+        sync, so the two views never diverge. Assignments (e.g. the copies
+        made by :meth:`convert_node_labels_to_integer`) go through the setter.
+        """
+        inv = self._rating_item2users
+        if inv is None:
+            inv = defaultdict(set)
+            for user, items in self.rating_edges.items():
+                for item in items:
+                    inv[item].add(user)
+            self._rating_item2users = inv
+        return inv
+
+    @rating_item2users.setter
+    def rating_item2users(self, value):
+        self._rating_item2users = value
 
     def build(self, name, item, user, ratings, enrich=None, social=None):
         # Adding item, user and properties nodes
@@ -125,12 +153,27 @@ class Graph(nx.Graph):
 
         if edge_type == "rated":
             self.rating_edges[u_of_edge].add(v_of_edge)
-            self.rating_item2users[v_of_edge].add(u_of_edge)
+            # Maintain the item->users mirror only when it already exists:
+            # touching it here would materialise it on the very first rated
+            # edge of every graph build, defeating the lazy build. When it is
+            # absent, the edge is recorded in ``rating_edges`` and any later
+            # build of the mirror will include it.
+            inv = self._rating_item2users
+            if inv is not None:
+                inv[v_of_edge].add(u_of_edge)
 
     def remove_edge(self, u, v):
         if isinstance(u, UserNode) and isinstance(v, ItemNode):
             self.rating_edges[u].remove(v)
-            self.rating_item2users[v].remove(u)
+            # Keep the lazily-built item->users mirror in sync when it exists;
+            # when it does not, the removal is already reflected in
+            # ``rating_edges`` and any later build of the mirror will not
+            # contain the edge, so there is nothing to update.
+            inv = self._rating_item2users
+            if inv is not None:
+                users = inv.get(v)
+                if users is not None:
+                    users.discard(u)
 
         super().remove_edge(u, v)
 
@@ -138,16 +181,20 @@ class Graph(nx.Graph):
         super().remove_node(n)
         if isinstance(n, ItemNode):
             self.item_nodes.remove(n)
-            del self.rating_item2users[n]
+            inv = self._rating_item2users
+            if inv is not None:
+                del inv[n]
             for user, items in self.rating_edges.items():
                 if n in items:
                     self.rating_edges[user].remove(n)
         elif isinstance(n, UserNode):
             self.user_nodes.remove(n)
             del self.rating_edges[n]
-            for item, users in self.rating_item2users.items():
-                if n in users:
-                    self.rating_item2users[item].remove(n)
+            inv = self._rating_item2users
+            if inv is not None:
+                for item, users in inv.items():
+                    if n in users:
+                        users.discard(n)
 
     def remove_nodes(self, nodes):
         """Batch counterpart of :meth:`remove_node`.
@@ -187,14 +234,18 @@ class Graph(nx.Graph):
         # and items removed together) safe: an edge whose counterpart was
         # also removed has already been dropped from the surviving dict, and
         # the guard also keeps the defaultdicts from re-creating entries.
+        # The item->users mirror is only pruned when it already exists; when
+        # it does not, the removals are reflected in ``rating_edges`` and any
+        # later build of the mirror will not contain the removed entries.
+        inv = self._rating_item2users
         for n in user_removed:
             items = self.rating_edges.pop(n, None)
-            if items:
+            if items and inv is not None:
                 for item in items:
-                    if item in self.rating_item2users:
-                        self.rating_item2users[item].discard(n)
+                    if item in inv:
+                        inv[item].discard(n)
         for n in item_removed:
-            users = self.rating_item2users.pop(n, None)
+            users = inv.pop(n, None) if inv is not None else None
             if users:
                 for user in users:
                     if user in self.rating_edges:
@@ -399,8 +450,31 @@ class Graph(nx.Graph):
         return triples_return
 
 
-    def __read_csv(self, path: str) -> pd.DataFrame:
-        df = pd.read_csv(path)
+    def __read_csv(self, path: str, needed: list | None = None) -> pd.DataFrame:
+        """Read a dataset CSV, optionally loading only the needed columns.
+
+        ``needed`` lists *logical* column names (the part before the
+        ``::type`` suffix in the file header). When given, only those columns
+        are parsed -- large files that carry columns the configuration never
+        uses (e.g. the citation datasets' context columns in ``rating.csv``)
+        are no longer read into memory. When ``None`` the whole file is read,
+        as before.
+        """
+        if needed is not None:
+            header = pd.read_csv(path, nrows=0)
+            # Map logical name -> the file's actual column name (with its
+            # ``::type`` suffix, if any).
+            by_logical = {}
+            for col in header.columns:
+                by_logical.setdefault(col.split(self.datatype_separator)[0], col)
+            missing = [name for name in needed if name not in by_logical]
+            if missing:
+                raise KeyError(
+                    f"column(s) {missing} requested from {path} but not found "
+                    f"in its header {list(header.columns)}")
+            df = pd.read_csv(path, usecols=[by_logical[name] for name in needed])
+        else:
+            df = pd.read_csv(path)
         col_names = []
         for col in df.columns:
             try:
@@ -424,12 +498,17 @@ class Graph(nx.Graph):
         return df
 
     def _add_item_info(self, item, enrich):
-        # Extracting info from .csv
-        df_item = self.__read_csv(item["path"])
+        # Extracting info from .csv -- read only the columns the
+        # configuration actually uses (item_id + the declared extra features)
+        # so files carrying unused columns are not loaded into memory.
         extra_features = get_optional_argument(item, "extra_features", [])
+        df_item = self.__read_csv(item["path"], needed=["item_id"] + list(extra_features))
         df_item = df_item[["item_id"] + extra_features]
         if enrich is not None:
-            # Merging info from original dataset and enriched
+            # Merging info from original dataset and enriched. The map file's
+            # columns all become properties of the merge result, so it is read
+            # in full; the enriched file is narrowed to item_id + the
+            # properties the enrich config declares.
             df_map = self.__read_csv(enrich["map_path"])
             df_item = pd.merge(df_item, df_map, on="item_id", how="left")
             if enrich["remove_unmatched"]:
@@ -471,15 +550,17 @@ class Graph(nx.Graph):
             return default
 
     def _get_enrich_dataframe(self, **enrich_config):
-        df_enriched = self.__read_csv(enrich_config["enrich_path"])
         properties = enrich_config["properties"]
+        df_enriched = self.__read_csv(enrich_config["enrich_path"],
+                                      needed=["item_id"] + list(properties))
         df_enriched = df_enriched[["item_id"] + properties]
 
         return df_enriched
 
     def _add_user_info(self, user):
-        df_user = self.__read_csv(user["path"])
         extra_features = get_optional_argument(user, "extra_features", [])
+        df_user = self.__read_csv(user["path"],
+                                  needed=["user_id"] + list(extra_features))
         df_user = df_user[["user_id"] + extra_features]
 
         total_users = df_user.shape[0]
@@ -495,8 +576,12 @@ class Graph(nx.Graph):
                 self._add_node_property(user_node, row, property_)
 
     def _add_ratings(self, ratings):
-        df_ratings = self.__read_csv(ratings["path"])
         extra_features = get_optional_argument(ratings, "extra_features", [])
+        needed = ["user_id", "item_id", "rating"]
+        if ratings["timestamp"]:
+            needed.append("timestamp")
+        needed += list(extra_features)
+        df_ratings = self.__read_csv(ratings["path"], needed=needed)
         total_ratings = df_ratings.shape[0]
         desc = "Adding ratings into network"
 
@@ -515,7 +600,7 @@ class Graph(nx.Graph):
                     self._add_node_property(item_node, row, property_)
 
     def _add_social_links(self, social):
-        df_social = self.__read_csv(social["path"])
+        df_social = self.__read_csv(social["path"], needed=["user1", "user2"])
         total_links = df_social.shape[0]
         desc = "Adding social links between users into network"
 

@@ -74,13 +74,37 @@ class EdgeSplitter():
 
     def _extract_dataset(self, test):
         # Returns Graph, {user: [(item1, rating1), (item2, rating2) ...]}
+        # The removed edges (with their attribute dicts) are stashed so the
+        # k-fold loop can put them back incrementally instead of restoring a
+        # whole deepcopy of the graph per fold.
         ratings = defaultdict(list)
+        removed = []
         for (u, v) in test:
             data = self.G.get_edge_data(u,v)
             self.G.remove_edge(u,v)
+            removed.append((u, v, data))
             ratings[u].append((v, data['rating']))
 
+        self._removed_edges = removed
         return self.G, ratings 
+
+    def _restore_removed(self):
+        # Re-add the edges stashed by the last ``_extract_dataset`` call, so
+        # the graph returns to its pre-split state before the next fold
+        # removes its own edges. ``add_edge`` restores the rating bookkeeping
+        # (``rating_edges`` and, when materialised, the item->users mirror).
+        #
+        # Note: re-added edges are appended to the end of each node's
+        # adjacency dict, so the *order* of neighbours differs from the
+        # original for folds after the first (the edge *set* is identical).
+        # Random walks seeded per node are therefore reproducible run-to-run
+        # but are not byte-identical to a deepcopy-restored split.
+        removed = getattr(self, '_removed_edges', None)
+        if not removed:
+            return
+        for (u, v, attrs) in removed:
+            self.G.add_edge(u, v, **attrs)
+        self._removed_edges = None
     
     def _random_by_ratio(self, p: float, level: str) -> np.array:
         if level == 'global':
@@ -119,8 +143,10 @@ class EdgeSplitter():
             return np.array(test) 
         
     def _kfold(self, k : int, level : str):
-        G_Copy = deepcopy(self.G)
-        
+        # No per-fold deepcopy of the graph: the previous fold's edges are
+        # put back incrementally by ``_restore_removed`` (see there for the
+        # neighbour-order caveat). This keeps a single disturbed graph in
+        # memory instead of two during the whole k-fold loop.
         if level == 'global':
             ratings = list(self.G.get_rating_edges())
             ratings = np.array(ratings)
@@ -128,7 +154,7 @@ class EdgeSplitter():
             kfold = KFold(n_splits=k)
             for _, test_index in kfold.split(ratings):
                 yield ratings[test_index]
-                self.G = deepcopy(G_Copy)
+                self._restore_removed()
 
         elif level == 'user':
             kfold_users, ratings_per_user = [], []
@@ -148,7 +174,7 @@ class EdgeSplitter():
                     test += test_ratings
                 test = np.array(test)
                 yield test
-                self.G = deepcopy(G_Copy)
+                self._restore_removed()
 
     def _sort_by_timestamp(self, ratings: list) -> list:
         # globally sort the ratings by timestamp
