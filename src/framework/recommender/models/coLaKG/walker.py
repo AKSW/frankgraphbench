@@ -11,8 +11,10 @@
     the LLM prompt, so the uniform default (``p == q == 1``) is used.
 
     ``parallel_random_walks`` runs the same walks across multiple processes
-    (default: one quarter of the available CPU cores) and is what CoLaKG's
-    prompt-building phase uses.
+    and is what CoLaKG's prompt-building phase uses. Its preferred fast path
+    shares the graph with the workers through a shared-memory block (default:
+    half of the available CPU cores); when that is unavailable it degrades --
+    with a warning -- to the legacy paths (default: one quarter of the cores).
 """
 from ...utils.walker import parallel_random_walks, random_walks
 

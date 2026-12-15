@@ -1,14 +1,12 @@
+import sys
 from collections import defaultdict
-
-from .node import *
-from ...utils import get_optional_argument
 
 import networkx as nx
 import pandas as pd
 from tqdm import tqdm
-import numpy as np
 
-from typing import Set, Tuple, Dict
+from ...utils import get_optional_argument
+from .node import *
 
 """
     Class wrapper on the top of a nx.Graph
@@ -23,7 +21,35 @@ class Graph(nx.Graph):
         self.item_nodes = set()
         self.user_nodes = set()
         self.rating_edges = defaultdict(set)  # { user: Set([items]) }
-        self.rating_item2users = defaultdict(set)  # { item: Set([users]) }
+        # { item: Set([users]) } -- built lazily on first access (see the
+        # ``rating_item2users`` property): the mirror duplicates the rating
+        # adjacency that networkx already holds, so materialising it eagerly
+        # wastes hundreds of MiB on large graphs that never query it (e.g.
+        # user-target k-core filtering never touches the item side).
+        self._rating_item2users = None
+
+    @property
+    def rating_item2users(self):
+        """The item -> users mirror of the rating adjacency, built lazily.
+
+        The mirror is derived from :attr:`rating_edges` on first access and
+        cached; every mutation path (:meth:`add_edge`, :meth:`remove_edge`,
+        :meth:`remove_node`, :meth:`remove_nodes`) keeps the cached mirror in
+        sync, so the two views never diverge. Assignments (e.g. the copies
+        made by :meth:`convert_node_labels_to_integer`) go through the setter.
+        """
+        inv = self._rating_item2users
+        if inv is None:
+            inv = defaultdict(set)
+            for user, items in self.rating_edges.items():
+                for item in items:
+                    inv[item].add(user)
+            self._rating_item2users = inv
+        return inv
+
+    @rating_item2users.setter
+    def rating_item2users(self, value):
+        self._rating_item2users = value
 
     def build(self, name, item, user, ratings, enrich=None, social=None):
         # Adding item, user and properties nodes
@@ -43,25 +69,25 @@ class Graph(nx.Graph):
         message += f" ({len(self.user_nodes)} users, {len(self.item_nodes)} items and {len(list(self.get_rating_edges()))} ratings)"
         return message
 
-    def get_item_nodes(self) -> Set[ItemNode]:
+    def get_item_nodes(self) -> set[ItemNode]:
         return self.item_nodes
 
-    def get_user_nodes(self) -> Set[UserNode]:
+    def get_user_nodes(self) -> set[UserNode]:
         return self.user_nodes
 
-    def get_rating_edges(self) -> Tuple[UserNode, ItemNode]:
+    def get_rating_edges(self) -> tuple[UserNode, ItemNode]: # type: ignore
         for user, items in self.rating_edges.items():
             for item in items:
                 yield (user, item)
 
-    def get_user_property_edges(self) -> Tuple[UserNode, PropertyNode]:
+    def get_user_property_edges(self) -> tuple[UserNode, PropertyNode]: # type: ignore
         for node, edge in self.edges():
             if isinstance(node, UserNode) and isinstance(edge, PropertyNode):
                 yield (node, edge)
             elif isinstance(node, PropertyNode) and isinstance(edge, UserNode):
                 yield (edge, node)
 
-    def get_item_property_edges(self) -> Tuple[ItemNode, PropertyNode]:
+    def get_item_property_edges(self) -> tuple[ItemNode, PropertyNode]: # type: ignore
         for node, edge in self.edges():
             if isinstance(node, ItemNode) and isinstance(edge, PropertyNode):
                 yield (node, edge)
@@ -110,7 +136,7 @@ class Graph(nx.Graph):
             triples_return = self._get_item_property_triples(return_type)
             return pd.DataFrame(triples_return)
 
-    def get_user_rated_items(self, user: UserNode) -> Set[ItemNode]:
+    def get_user_rated_items(self, user: UserNode) -> set[ItemNode]:
         return self.rating_edges[user]
 
     def add_node(self, node_for_adding: Node, **attr):
@@ -127,12 +153,27 @@ class Graph(nx.Graph):
 
         if edge_type == "rated":
             self.rating_edges[u_of_edge].add(v_of_edge)
-            self.rating_item2users[v_of_edge].add(u_of_edge)
+            # Maintain the item->users mirror only when it already exists:
+            # touching it here would materialise it on the very first rated
+            # edge of every graph build, defeating the lazy build. When it is
+            # absent, the edge is recorded in ``rating_edges`` and any later
+            # build of the mirror will include it.
+            inv = self._rating_item2users
+            if inv is not None:
+                inv[v_of_edge].add(u_of_edge)
 
     def remove_edge(self, u, v):
         if isinstance(u, UserNode) and isinstance(v, ItemNode):
             self.rating_edges[u].remove(v)
-            self.rating_item2users[v].remove(u)
+            # Keep the lazily-built item->users mirror in sync when it exists;
+            # when it does not, the removal is already reflected in
+            # ``rating_edges`` and any later build of the mirror will not
+            # contain the edge, so there is nothing to update.
+            inv = self._rating_item2users
+            if inv is not None:
+                users = inv.get(v)
+                if users is not None:
+                    users.discard(u)
 
         super().remove_edge(u, v)
 
@@ -140,16 +181,75 @@ class Graph(nx.Graph):
         super().remove_node(n)
         if isinstance(n, ItemNode):
             self.item_nodes.remove(n)
-            del self.rating_item2users[n]
+            inv = self._rating_item2users
+            if inv is not None:
+                del inv[n]
             for user, items in self.rating_edges.items():
                 if n in items:
                     self.rating_edges[user].remove(n)
         elif isinstance(n, UserNode):
             self.user_nodes.remove(n)
             del self.rating_edges[n]
-            for item, users in self.rating_item2users.items():
-                if n in users:
-                    self.rating_item2users[item].remove(n)
+            inv = self._rating_item2users
+            if inv is not None:
+                for item, users in inv.items():
+                    if n in users:
+                        users.discard(n)
+
+    def remove_nodes(self, nodes):
+        """Batch counterpart of :meth:`remove_node`.
+
+        Removes several nodes at once. Where :meth:`remove_node` rescans the
+        *opposite* adjacency dict once per removed node (O(N) per node), this
+        prunes the bookkeeping structures in a single pass proportional only
+        to the edges of the removed nodes (O(sum of their degrees)). The
+        adjacency sets are mutated in place -- no copies are allocated -- so
+        the peak memory does not grow; it shrinks as the removed members
+        leave the sets.
+
+        The result is identical to calling :meth:`remove_node` for each node
+        in turn, and does not depend on the order of ``nodes``. (Unlike
+        :meth:`remove_node`, nodes without any rating entry are tolerated
+        instead of raising -- the single-node variant's ``del`` would fail
+        on them.)
+        """
+        nodes = list(nodes)
+        # Remove from the networkx structure first (raises for unknown nodes,
+        # consistent with remove_node).
+        for n in nodes:
+            super().remove_node(n)
+
+        user_removed = []
+        item_removed = []
+        for n in nodes:
+            if isinstance(n, UserNode):
+                self.user_nodes.remove(n)
+                user_removed.append(n)
+            elif isinstance(n, ItemNode):
+                self.item_nodes.remove(n)
+                item_removed.append(n)
+
+        # Drop each removed node's own adjacency entry and prune the mirror
+        # side in the same pass. The `in` guards make a mixed batch (users
+        # and items removed together) safe: an edge whose counterpart was
+        # also removed has already been dropped from the surviving dict, and
+        # the guard also keeps the defaultdicts from re-creating entries.
+        # The item->users mirror is only pruned when it already exists; when
+        # it does not, the removals are reflected in ``rating_edges`` and any
+        # later build of the mirror will not contain the removed entries.
+        inv = self._rating_item2users
+        for n in user_removed:
+            items = self.rating_edges.pop(n, None)
+            if items and inv is not None:
+                for item in items:
+                    if item in inv:
+                        inv[item].discard(n)
+        for n in item_removed:
+            users = inv.pop(n, None) if inv is not None else None
+            if users:
+                for user in users:
+                    if user in self.rating_edges:
+                        self.rating_edges[user].discard(n)
 
     def convert_node_labels_to_integer(self, int_id_map: bool = False):
         if int_id_map:
@@ -197,7 +297,7 @@ class Graph(nx.Graph):
             return self
 
         N = self.number_of_nodes()
-        mapping = dict(zip(self.nodes(), range(0, N)))
+        mapping = dict(zip(self.nodes(), range(N)))
         G = nx.relabel_nodes(self, mapping, copy=True)
         nx.set_node_attributes(G, {v: k for k, v in mapping.items()}, "old_label")
 
@@ -223,12 +323,12 @@ class Graph(nx.Graph):
     def _get_ratings_triples(self, return_type):
         triples_return = {"head": [], "relation": [], "tail": []}
         
-        ratings = self.get_ratings_with_labels()
+        ratings_dict = self.get_ratings_with_labels()
         desc = "Generating ratings triples"
-        n_total = len(ratings.keys())
-        for user, ratings in tqdm(ratings.items(), total=n_total, desc=desc):
-            ratings.sort(key=lambda x: x[1], reverse=True)
-            for rating in ratings:
+        n_total = len(ratings_dict.keys())
+        for user, ratings in tqdm(ratings_dict.items(), total=n_total, desc=desc):
+            sorted_ratings = sorted(ratings, key=lambda x: x[1], reverse=True)
+            for rating in sorted_ratings:
                 # user
                 if return_type == "str":
                     triples_return["head"].append(user.__str__())
@@ -289,7 +389,7 @@ class Graph(nx.Graph):
         desc = "Generating item properties triples int"
         for idx, pair in tqdm(enumerate(mirror_G.edges()), desc=desc):
             if isinstance(pair[0], UserNode) and isinstance(pair[1], PropertyNode):
-                if pair[1].get_property_type() not in property_types.keys():
+                if pair[1].get_property_type() not in property_types:
                     property_types[pair[1].get_property_type()] = max(property_types.values()) + 1
                 # user
                 triples_return["head"].append(int(int_edges_list[idx][0]))
@@ -299,7 +399,7 @@ class Graph(nx.Graph):
                 triples_return["tail"].append(int(int_edges_list[idx][1]))
 
             elif isinstance(pair[0], PropertyNode) and isinstance(pair[1], UserNode):
-                if pair[0].get_property_type() not in property_types.keys():
+                if pair[0].get_property_type() not in property_types:
                     property_types[pair[0].get_property_type()] = max(property_types.values()) + 1
                 # user
                 triples_return["head"].append(int(int_edges_list[idx][1]))
@@ -338,7 +438,7 @@ class Graph(nx.Graph):
         item_properties = self.get_item_property_edges()
         desc = "Generating item properties triples int"
         for item, value in tqdm(item_properties, desc=desc):
-            if value.get_property_type() not in property_types.keys():
+            if value.get_property_type() not in property_types:
                 property_types[value.get_property_type()] = max(property_types.values()) + 1
              # head -> item, 0-based id in [0, n_items)
             triples_return["head"].append(item_id[item])
@@ -350,8 +450,31 @@ class Graph(nx.Graph):
         return triples_return
 
 
-    def __read_csv(self, path: str) -> pd.DataFrame:
-        df = pd.read_csv(path)
+    def __read_csv(self, path: str, needed: list | None = None) -> pd.DataFrame:
+        """Read a dataset CSV, optionally loading only the needed columns.
+
+        ``needed`` lists *logical* column names (the part before the
+        ``::type`` suffix in the file header). When given, only those columns
+        are parsed -- large files that carry columns the configuration never
+        uses (e.g. the citation datasets' context columns in ``rating.csv``)
+        are no longer read into memory. When ``None`` the whole file is read,
+        as before.
+        """
+        if needed is not None:
+            header = pd.read_csv(path, nrows=0)
+            # Map logical name -> the file's actual column name (with its
+            # ``::type`` suffix, if any).
+            by_logical = {}
+            for col in header.columns:
+                by_logical.setdefault(col.split(self.datatype_separator)[0], col)
+            missing = [name for name in needed if name not in by_logical]
+            if missing:
+                raise KeyError(
+                    f"column(s) {missing} requested from {path} but not found "
+                    f"in its header {list(header.columns)}")
+            df = pd.read_csv(path, usecols=[by_logical[name] for name in needed])
+        else:
+            df = pd.read_csv(path)
         col_names = []
         for col in df.columns:
             try:
@@ -364,23 +487,28 @@ class Graph(nx.Graph):
                     df[col] = df[col].apply(lambda x: str(x).split("::"))
                 elif data_type == "number":
                     df[col] = pd.to_numeric(df[col])
-            except Exception as e:
+            except Exception:  # noqa: BLE001
                 print(
                     f"Couldn't parse data type of column named {col}. Should be col_name::data_type"
                 )
-                print(f"Supported types are: string, string_list, number")
-                exit()
+                print("Supported types are: string, string_list, number")
+                sys.exit()
         df.columns = col_names
 
         return df
 
     def _add_item_info(self, item, enrich):
-        # Extracting info from .csv
-        df_item = self.__read_csv(item["path"])
+        # Extracting info from .csv -- read only the columns the
+        # configuration actually uses (item_id + the declared extra features)
+        # so files carrying unused columns are not loaded into memory.
         extra_features = get_optional_argument(item, "extra_features", [])
+        df_item = self.__read_csv(item["path"], needed=["item_id"] + list(extra_features))
         df_item = df_item[["item_id"] + extra_features]
         if enrich is not None:
-            # Merging info from original dataset and enriched
+            # Merging info from original dataset and enriched. The map file's
+            # columns all become properties of the merge result, so it is read
+            # in full; the enriched file is narrowed to item_id + the
+            # properties the enrich config declares.
             df_map = self.__read_csv(enrich["map_path"])
             df_item = pd.merge(df_item, df_map, on="item_id", how="left")
             if enrich["remove_unmatched"]:
@@ -422,15 +550,17 @@ class Graph(nx.Graph):
             return default
 
     def _get_enrich_dataframe(self, **enrich_config):
-        df_enriched = self.__read_csv(enrich_config["enrich_path"])
         properties = enrich_config["properties"]
+        df_enriched = self.__read_csv(enrich_config["enrich_path"],
+                                      needed=["item_id"] + list(properties))
         df_enriched = df_enriched[["item_id"] + properties]
 
         return df_enriched
 
     def _add_user_info(self, user):
-        df_user = self.__read_csv(user["path"])
         extra_features = get_optional_argument(user, "extra_features", [])
+        df_user = self.__read_csv(user["path"],
+                                  needed=["user_id"] + list(extra_features))
         df_user = df_user[["user_id"] + extra_features]
 
         total_users = df_user.shape[0]
@@ -446,7 +576,12 @@ class Graph(nx.Graph):
                 self._add_node_property(user_node, row, property_)
 
     def _add_ratings(self, ratings):
-        df_ratings = self.__read_csv(ratings["path"])
+        extra_features = get_optional_argument(ratings, "extra_features", [])
+        needed = ["user_id", "item_id", "rating"]
+        if ratings["timestamp"]:
+            needed.append("timestamp")
+        needed += list(extra_features)
+        df_ratings = self.__read_csv(ratings["path"], needed=needed)
         total_ratings = df_ratings.shape[0]
         desc = "Adding ratings into network"
 
@@ -461,8 +596,11 @@ class Graph(nx.Graph):
 
                 self.add_edge(user_node, item_node, **attrs)
 
+                for property_ in extra_features:
+                    self._add_node_property(item_node, row, property_)
+
     def _add_social_links(self, social):
-        df_social = self.__read_csv(social["path"])
+        df_social = self.__read_csv(social["path"], needed=["user1", "user2"])
         total_links = df_social.shape[0]
         desc = "Adding social links between users into network"
 

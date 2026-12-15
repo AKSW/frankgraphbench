@@ -100,6 +100,7 @@ experiment:
     ratings:
       path: path/to/rating.csv
       timestamp: True|False
+      extra_features: [feat1_name, feat2_name, ...]
     enrich:
       map_path: path/to/map.csv
       enrich_path: path/to/enriched.csv
@@ -118,6 +119,7 @@ Let's break down the main directives for the dataset:
 - `ratings`: specifies the ratings info. (mandatory)
   - `path`: filepath of the standardized `ratings.csv`. (mandatory)
   - `timestamp`: boolean that indicates if the column `timestamp` is present.
+  - `extra_features`: By default, no additional columns are used from the ratings file. With a list of column names, the user can specify additional features to add as property nodes of the rated item. (optional)
 - `enrich`: specifies the enriched info. (mandatory)
   - `map_path`: filepath of the standardized `map.csv`. (mandatory)
   - `enrich_path`: filepath of the standardized `enriched.csv`. (mandatory)
@@ -163,7 +165,7 @@ experiment:
 
 ### filter_kcore parameters
 
-In the _.yaml_ file, the method name is `filter_kcore`, and the parameters are `k`, the number of `iterations` and the `target` type of node (user or item). Example:
+In the _.yaml_ file, the method name is `filter_kcore`, and the parameters are `k`, the number of `iterations`, the `target` type of node (user or item) and the optional `n_workers`. Example:
 
 ```yaml
 experiment:
@@ -173,7 +175,21 @@ experiment:
       parameters:
         k: 20
         iterations: 3
-        target: user # user or rating
+        target: user # user or item
+        n_workers: 4 # optional; defaults to a quarter of the available cores
+```
+
+The degree scan of each filtering pass is parallelized over `n_workers` worker processes (default: a quarter of the available CPU cores). The graph is shared with the workers copy-on-write and is never duplicated, so the memory footprint does not grow, and the filtered graph is identical for any worker count. Set `n_workers: 1` to run the scan in the main process.
+
+### none
+
+The method name `none` is a no-op that applies nothing to the graph. It is useful as an explicit placeholder when the `preprocess` directive is kept in the configuration but pre-processing should be skipped. It takes no parameters:
+
+```yaml
+experiment:
+  # ...
+  preprocess:
+    - method: none
 ```
 
 ## split

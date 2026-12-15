@@ -1,18 +1,18 @@
-import yaml
 import importlib
+import time
 from collections import defaultdict
 
-from .dataloader.dataloader import load, preprocess, split
-from .recommender.model2class import model2class
-from .evaluator.metric2class import metric2class
-from .reporter.report import Reporter
-from .reporter.report import ExecutionTimesReporter
-
-import numpy as np
-import time
 import cpuinfo
-import psutil
 import GPUtil
+import numpy as np
+import psutil
+import yaml
+
+from .dataloader.dataloader import load, preprocess, split
+from .evaluator.metric2class import metric2class
+from .recommender.model2class import model2class
+from .reporter.report import ExecutionTimesReporter, Reporter
+
 
 def _load_model_class(name):
     # relative path from root
@@ -96,7 +96,7 @@ def run(config_path):
         metrics_std = np.array(metrics).std(axis=0)
         for idx, (metric_mean, metric_std) in enumerate(zip(metrics_mean, metrics_std)):
             print(f'\t{eval_metrics[idx].name()} mean: {metric_mean} +- {metric_std}')
-    print('')
+    print()
     print('Execution times final result')
     for model, execution_times in model_execution_times.items():
         print(f'model: {model}; CPU: {cpuinfo.get_cpu_info()["brand_raw"]}; RAM: {round(psutil.virtual_memory().total/(1024**3))}GB; GPUs: {[gpu.name for gpu in GPUtil.getGPUs()]}')

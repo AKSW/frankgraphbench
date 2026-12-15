@@ -1,12 +1,14 @@
-import os
 import gzip
 import json
-import pandas as pd
+import os
 import re
 from collections import defaultdict
+
+import pandas as pd
 from bs4 import BeautifulSoup
 
 from ..dataset import Dataset
+
 
 class Amazon(Dataset):
     """
@@ -21,11 +23,9 @@ class Amazon(Dataset):
             yield json.loads(l)
 
     def _getDF(self, path):
-        i = 0
         df = {}
-        for d in self._parse(path):
+        for i, d in enumerate(self._parse(path)):
             df[i] = d
-            i += 1
         return pd.DataFrame.from_dict(df, orient='index')
     
 class AmazonVideoGames5(Amazon):

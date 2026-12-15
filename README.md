@@ -110,7 +110,7 @@ python3 src/data_integration.py -d 'ml-100k' -i 'datasets/ml-100k' -o 'datasets/
     -ci -cu -cr -map -enrich -w 8
 ```
 
-Check [Makefile](Makefile) for more examples.
+For convenience, the [Makefile](Makefile) wraps these commands as `make` targets (a secondary option).
 
 ## Supported datasets
 
@@ -234,11 +234,48 @@ experiment:
 
 See the [config_files/](/config_files/) directory for more examples.
 
+## Where datasets, experiments and results live
+
+| What | Where |
+|---|---|
+| Raw datasets | `datasets/<dataset-name>/` (downloaded with the bash scripts in `datasets/`) |
+| Converted datasets | `datasets/<dataset-name>/processed/` (written by `data_integration`) |
+| Experiment configurations | `config_files/` — one `.yml` file per experiment |
+| Experiment results | `experiment_results/` — paths set by each config's `report` directive |
+
+Run an experiment with `framework -c 'config_files/<family>/<config>.yml'` (or
+the matching `make` target). Result files whose name does not start with
+`test_` are surfaced on the benchmark page by `make results`, which regenerates
+it from the CSVs in `experiment_results/`.
+
+The full walkthrough — dataset setup, naming result files and regenerating the
+benchmark page — is in the
+[experiments documentation](docs/source/getting_started/experiments.md).
+
 ## Supported Pre-processing Methods
 
 Those are the currently supported pre-processing methods:
 * Binarize ratings.
 * Filtering by k-core
+* No preprocessing (a `none` no-op placeholder that applies nothing).
+
+They are configured through the `preprocess` directive of the experiment config file, an ordered list of methods applied to the dataset before the splitting step. Each entry specifies the `method` name and its `parameters`. Example:
+
+```yaml
+experiment:
+  # ...
+  preprocess:
+    - method: binarize # binarizes ratings: rating >= threshold becomes 1 (positive), the rest become 0
+      parameters:
+        threshold: 4
+    - method: filter_kcore # removes nodes connected to fewer than k edges
+      parameters:
+        k: 20
+        iterations: 1 # number of filtering iterations
+        target: user # user or item
+        n_workers: 4 # optional; parallel workers for the degree scan (default: a quarter of the cores)
+    - method: none # no-op: applies nothing; takes no parameters
+```
 
 ## Supported Splitting Methods
 
@@ -247,6 +284,30 @@ Currently the supported Splitting methods are:
 * Timestamp by Ratio
 * Fixed Timestamp
 * K-Fold
+
+They are configured through the `split` directive of the experiment config file, which specifies a `seed` for reproducibility, a mandatory `test` split, and an optional `validation` split. Each split selects a `method` and its parameters. Example:
+
+```yaml
+experiment:
+  # ...
+  split:
+    seed: 42
+    test:
+      method: random_by_ratio
+      level: global # global or user level splitting
+      p: 0.2 # test set proportion
+    validation:
+      method: random_by_ratio
+      level: global # global or user level splitting
+      p: 0.2
+```
+
+The parameters of each splitting method:
+
+* `random_by_ratio`: `p`, the test set proportion, and `level`, either **global** (a fraction of all ratings) or **user** (a fraction of each user's ratings). Both are mandatory.
+* `timestamp_by_ratio`: same parameters as `random_by_ratio`; the test split holds out the most recent ratings by timestamp, so the ratings file must have a `timestamp` column.
+* `fixed_timestamp`: `timestamp`, the only parameter; all ratings with a timestamp greater than this value go to the test split.
+* `k_fold`: `k`, the number of folds (at least 2), and `level`, either **global** or **user**. The experiment runs one fold per iteration, and this method does not support a `validation` split.
 
 ## Supported Evaluation Metrics
 

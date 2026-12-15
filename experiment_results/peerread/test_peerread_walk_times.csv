@@ -1,0 +1,2 @@
+model,fold-1_execution_time,fold-2_execution_time,fold-3_execution_time,fold-4_execution_time,fold-5_execution_time,execution_time_mean,execution_time_std
+Node2Vec based model + cosine similarity;q=1.0;p=1.0;embedding_size=64 (CPU: Apple M3 Ultra; RAM: 256GB; GPUs: []),16.77123212814331,16.887205839157104,16.297168016433716,16.31774377822876,17.09590721130371,16.67385139465332,0.31680821975305834

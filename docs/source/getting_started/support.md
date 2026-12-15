@@ -33,6 +33,7 @@ Currently the supported Recommender System models are:
     - `embedding_size`: embedding size, usually between 64 and 128.
     - `window_size`: word2vec window size, where it determines how many of the "words" within the walk length will impact the skipgram model calculation. Usually is a smaller value than the walk length.
     - `seed`: seed (default `42`) for the random walks and the Word2Vec initialization, so the sampled walks and resulting embeddings are reproducible run-to-run.
+    - `walk_workers`: (optional) number of worker processes for the random-walk phase. When omitted, the walker uses half of the available CPU cores if its shared-memory fast path is available, or a quarter otherwise (emitting a warning). The graph is shared with the workers through a shared-memory block and is never duplicated, so the memory footprint does not grow with the worker count, and the walks are identical for any worker count. Distinct from `workers`, which feeds the Word2Vec training.
 
 ### transE
 - TransE graph embedding + cosine similarity.
@@ -244,6 +245,7 @@ Currently the supported Recommender System models are:
     - `user_system_prompt`: system prompt sent to the LLM for user descriptions (mandatory, no default).
     - `walk_len`: length of the random walk used to build the user-centered prompt context.
     - `walk_seed`: seed (default `42`) for the user random walks, so the user prompts (and their cache) are reproducible run-to-run.
+    - `walk_workers`: (optional) number of worker processes for the user random-walk phase. When omitted, the walker uses half of the available CPU cores if its shared-memory fast path is available, or a quarter otherwise (emitting a warning). The graph is shared with the workers through a shared-memory block and is never duplicated, so the memory footprint does not grow with the worker count, and the walks are identical for any worker count.
     - `latent_dim_rec`: size of the learned LightGCN embedding (`latent_dim`).
     - `lightGCN_n_layers`: number of LightGCN propagation layers.
     - `semantic_hid_dim`: hidden dimension of the attention over semantic neighbors.
@@ -348,6 +350,26 @@ Currently the supported Recommender System models are:
 Those are the currently supported pre-processing methods:
 * Binarize ratings.
 * Filtering by k-core
+* No preprocessing.
+
+They are configured through the `preprocess` directive of the experiment config file, an ordered list of methods applied to the dataset before the splitting step. Each entry specifies the `method` name and its `parameters`. See the [configuration file documentation](./config.md) for the syntax and examples.
+
+### binarize
+- Binarizes user ratings: each rating greater than or equal to `threshold` becomes `1` (positive), and the rest become `0` (negative).
+  - Main parameters
+    - `threshold`: rating value used as the boundary between positive and negative ratings (ratings `>= threshold` are binarized to `1`).
+
+### filter_kcore
+- Filters the graph by k-core: nodes connected to fewer than `k` edges are removed, for `iterations` iterations (the loop stops early when an iteration removes no nodes).
+  - Main parameters
+    - `k`: minimum number of edges a node must have to be kept.
+    - `iterations`: number of filtering iterations (default `1`).
+    - `target`: type of node to filter, `user` or `item`.
+    - `n_workers`: (optional) number of worker processes used for the degree scan of each iteration (default: a quarter of the available CPU cores). The graph is shared with the workers copy-on-write and never duplicated, so the memory footprint does not grow, and the filtered graph is identical for any worker count.
+
+### none
+- No-op method: applies nothing to the graph. Useful as an explicit placeholder when the `preprocess` directive is kept in the configuration but pre-processing should be skipped.
+  - Takes no parameters.
 
 ## Splitting Methods
 
@@ -356,6 +378,15 @@ Currently the supported Splitting methods are:
 * Timestamp by Ratio
 * Fixed Timestamp
 * K-Fold
+
+They are configured through the `split` directive of the experiment config file, which specifies a `seed` for reproducibility, a mandatory `test` split, and an optional `validation` split. Each split selects a `method` and its parameters. See the [configuration file documentation](./config.md) for the syntax and examples.
+
+The parameters of each splitting method:
+
+* `random_by_ratio`: `p`, the test set proportion, and `level`, either **global** (a fraction of all ratings) or **user** (a fraction of each user's ratings). Both are mandatory.
+* `timestamp_by_ratio`: same parameters as `random_by_ratio`; the test split holds out the most recent ratings by timestamp, so the ratings file must have a `timestamp` column.
+* `fixed_timestamp`: `timestamp`, the only parameter; all ratings with a timestamp greater than this value go to the test split.
+* `k_fold`: `k`, the number of folds (at least 2), and `level`, either **global** or **user**. The experiment runs one fold per iteration, and this method does not support a `validation` split.
 
 ## Evaluation Metrics
 

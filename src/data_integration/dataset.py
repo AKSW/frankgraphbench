@@ -1,13 +1,17 @@
+import json
 import os
 import queue
+import re
 import string
+import unicodedata
+from string import Template
+
 # import time
 import pandas as pd
-from string import Template
-from .datasets.worker import Worker
-
-from SPARQLWrapper import SPARQLWrapper, JSON
+from SPARQLWrapper import JSON, SPARQLWrapper
 from tqdm import tqdm
+
+from .datasets.worker import Worker
 
 MAX_RETRIES = 5
 
@@ -18,7 +22,6 @@ class EndpointQueryError(Exception):
     Propagated by the retrying ``_query`` helper so that an irrecoverable
     endpoint failure can be surfaced instead of being silently swallowed.
     """
-    pass
 
 
 class Dataset:
@@ -27,6 +30,8 @@ class Dataset:
         r"""
         Base class for Recommender System's datasets
         """
+        self.string_list_separator = "::"  # separator for string_list fields
+        
         self.input_path = input_path
         self.output_path = output_path
         self.n_workers = n_workers
@@ -169,7 +174,7 @@ class Dataset:
                 # time.sleep(2)
             except queue.Empty:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 print(f"Exception: {e}")
 
         return responses
@@ -189,7 +194,7 @@ class Dataset:
                sparql.setQuery(query)
                sparql.setReturnFormat(return_type)
                return sparql.query().convert()
-           except Exception as e:
+           except Exception as e:  # noqa: BLE001
                last_exception = e
                print(f"Query attempt {attempt}/{self.max_retries} failed: {e}")
 
@@ -294,3 +299,81 @@ class Dataset:
             print(
                 f"number of entities with the property {col}: {n_rows_with} ({n_rows_with/n_rows*100:.2f}%)"
             )
+
+
+class CitationDataset(Dataset):
+    """Base class for citation datasets (papers + citation contexts).
+
+    Centralises the loading logic shared by the citation datasets
+    (refseer, acl, arxiv, peerread) together with the ``_fix_special_chars``
+    text-cleaning helper, so concrete datasets only need to declare their
+    item/user/rating field mappings.
+    """
+
+    def _fix_special_chars(self, text):
+        if not isinstance(text, str):
+            return text
+
+        # Remove Unicode replacement characters
+        text = text.replace('\ufffd', '')
+
+        # Remove common encoding artifacts
+        text = re.sub(r'[�¤]', '', text)
+
+        # Normalize Unicode characters
+        text = unicodedata.normalize('NFKC', text)
+
+        # Remove unwanted control characters
+        text = ''.join(
+            char for char in text
+            if unicodedata.category(char)[0] != 'C'
+            or char in '\n\r\t'
+        )
+
+        # Clean up multiple spaces
+        text = re.sub(r'\s+', ' ', text).strip()
+
+        return text
+
+    def load_item_data(self) -> pd.DataFrame:
+        filename = os.path.join(self.input_path, "papers.json")
+        with open(filename, "r") as f:
+            papers = json.load(f)
+        
+        data = {item: [] for item in self.item_fields}
+        for paper in papers:
+            data["item_id::string"].append(paper)
+            data["authors::string_list"].append(self.string_list_separator.join(papers[paper].get("authors", [])))
+            for field in list(self.item_fields.keys())[1:-1]:  # Exclude item_id and authors fields
+                data[field].append(papers[paper].get(self.item_fields[field], ""))
+
+        return pd.DataFrame(data)
+
+    def load_user_data(self) -> pd.DataFrame:
+        filename = os.path.join(self.input_path, "papers.json")
+        with open(filename, "r") as f:
+            papers = json.load(f)
+        
+        data = {item: [] for item in self.user_fields}
+        for paper in papers:
+            data["user_id::string"].append(paper)
+            data["authors::string_list"].append(self.string_list_separator.join(papers[paper].get("authors", [])))
+            for field in list(self.user_fields.keys())[1:-1]:  # Exclude user_id and authors fields
+                data[field].append(papers[paper].get(self.user_fields[field], ""))
+
+        return pd.DataFrame(data)
+
+    def load_rating_data(self):
+        filename = os.path.join(self.input_path, "contexts.json")
+        with open(filename, "r") as f:
+            contexts = json.load(f)
+
+        data = {item: [] for item in self.rating_fields}
+        for context in contexts:
+            for field in self.rating_fields:
+                if "rating" in field:
+                    data[field].append(1)
+                    continue
+                data[field].append(self._fix_special_chars(contexts[context].get(self.rating_fields[field], "")))
+
+        return pd.DataFrame(data)

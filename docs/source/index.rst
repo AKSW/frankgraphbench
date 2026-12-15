@@ -30,6 +30,7 @@ This project has three main components:
    getting_started/quick_start
    getting_started/support
    getting_started/config
+   getting_started/experiments
 
 .. toctree::
    :maxdepth: 2
