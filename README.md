@@ -234,6 +234,24 @@ experiment:
 
 See the [config_files/](/config_files/) directory for more examples.
 
+## Where datasets, experiments and results live
+
+| What | Where |
+|---|---|
+| Raw datasets | `datasets/<dataset-name>/` (downloaded with the bash scripts in `datasets/`) |
+| Converted datasets | `datasets/<dataset-name>/processed/` (written by `data_integration`) |
+| Experiment configurations | `config_files/` — one `.yml` file per experiment |
+| Experiment results | `experiment_results/` — paths set by each config's `report` directive |
+
+Run an experiment with `framework -c 'config_files/<family>/<config>.yml'` (or
+the matching `make` target). Result files whose name does not start with
+`test_` are surfaced on the benchmark page by `make results`, which regenerates
+it from the CSVs in `experiment_results/`.
+
+The full walkthrough — dataset setup, naming result files and regenerating the
+benchmark page — is in the
+[experiments documentation](docs/source/getting_started/experiments.md).
+
 ## Supported Pre-processing Methods
 
 Those are the currently supported pre-processing methods:

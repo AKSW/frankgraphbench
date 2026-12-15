@@ -13,8 +13,9 @@ Discovery, loading and rendering are fully automatic:
   columns;
 * the dataset "category" is recovered from the file name (run-variant
   suffixes are stripped, ``_enriched`` is kept as part of the identity);
-* scratch/experimental trees (``test_*`` files, ``chembl/``, ``peerread/``,
-  ``metrics/``) are skipped;
+* scratch/experimental runs (``test_*`` files) and the auxiliary ``metrics/``
+  tree are skipped; everything else is rendered, so the report file name
+  decides whether a run surfaces on the page;
 * when the same model appears in more than one source the higher-precedence
   directory wins and the rest is *degraded to ignored*;
 * ``kge_parameters/`` becomes the separate *Embedding Dimension Ablation*
@@ -49,7 +50,7 @@ OUTPUT_PATH = ROOT / "docs" / "source" / "benchmark_results" / "results.md"
 # ---------------------------------------------------------------------------
 # Scratch, experimental or auxiliary result trees that are not part of the
 # public benchmark page.
-SKIP_DIRS = {"chembl", "peerread", "metrics"}
+SKIP_DIRS = {"metrics"}
 # File-name prefixes marking scratch/experimental runs.
 SKIP_PREFIXES = ("test_",)
 # Ablation studies live in their own top-level section (not a dataset).
