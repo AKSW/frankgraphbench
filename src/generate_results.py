@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Automatically generate the benchmark results documentation page.
 
 This script scans ``experiment_results/`` for result CSV files, merges them
@@ -186,7 +185,7 @@ def _metric_names(rows) -> list:
     if not rows:
         return []
     names = []
-    for col in rows[0].keys():
+    for col in rows[0]:
         if col == "model":
             continue
         if col.endswith("_mean"):
@@ -434,7 +433,7 @@ def discover_configs(slug: str, used_gnns: bool) -> list:
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------
-def _render_table(header: list, rows: "OrderedDict[str, list]") -> list:
+def _render_table(header: list, rows: OrderedDict[str, list]) -> list:
     lines = ["| " + " | ".join(header) + " |"]
     lines.append("|" + "|".join(["---"] * len(header)) + "|")
     for model, cells in rows.items():
@@ -467,7 +466,7 @@ def _dataset_sections(entries: list) -> list:
     lines = []
     for slug in order:
         data = by_dataset[slug]
-        base_slug = slug[: -len(ENRICHED)] if slug.endswith(ENRICHED) else slug
+        base_slug = slug.removesuffix(ENRICHED)
         display = DATASET_DISPLAY.get(base_slug, base_slug)
         enriched_clause = " with DBpedia enrichment" if slug.endswith(ENRICHED) else ""
 
