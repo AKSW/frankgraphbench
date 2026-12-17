@@ -13,10 +13,11 @@ from tqdm import tqdm
 
 from ....dataloader.graph.graph import Graph
 from ....dataloader.graph.node import ItemNode, PropertyNode, UserNode
+from ....recommender.utils.device import resolve_device
 from ....reporter.report import get_host_info
 from ....utils import get_optional_argument
 from ...recommender import Recommender
-from .CoLaKG import CoLaKG_model
+from .colakg import CoLaKG_model
 from .colakg_utils import BPRLoss
 from .dataloader import Loader
 from .Procedure import BPR_train_original, Test
@@ -72,7 +73,7 @@ class CoLaKG(Recommender):
             semantic_hid_dim: int = 32,
             item_llm_limit: int | None = None,
             user_llm_limit: int | None = None,
-            device: str = "cpu",
+            device: str = "auto",
         ):
         super().__init__(config)
         self.item_name = item_name
@@ -102,9 +103,7 @@ class CoLaKG(Recommender):
         self.validate_frac = validate_frac
         self.validate_seed = validate_seed
         self.epochs = epochs
-        self.device = torch.device(
-             device if device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
-        )
+        self.device = resolve_device(device)
         self.item_llm_limit = item_llm_limit
         self.user_llm_limit = user_llm_limit
         # Optional flag (read from the model `config:` block, like save_weights)

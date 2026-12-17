@@ -1,9 +1,8 @@
-import multiprocessing
-
-import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
+
+from framework.recommender.utils.device import resolve_sparse_device
 
 from .dataloader import Loader
 
@@ -17,14 +16,14 @@ def _move_graph(graph, device):
 
 class BasicModel(nn.Module):    
     def __init__(self):
-        super(BasicModel, self).__init__()
+        super().__init__()
     
     def getUsersRating(self, users):
         raise NotImplementedError
 
 class PairWiseModel(BasicModel):
     def __init__(self):
-        super(PairWiseModel, self).__init__()
+        super().__init__()
     def bpr_loss(self, users, pos, neg):
         """
         Parameters:
@@ -44,11 +43,17 @@ class CoLaKG_model(BasicModel):
                semantic_emb=None, 
                user_semantic_emb=None,
                device=None,):
-        super(CoLaKG_model, self).__init__()
+        super().__init__()
 
         self.config = config
         self.dataset = dataset
         self.device = device if device is not None else torch.device("cpu")
+        # The LightGCN adjacency is consumed by ``torch.sparse.mm``, which the
+        # Apple Metal (MPS) backend does not implement; on MPS the sparse graph
+        # stays on the CPU and the dense embeddings are shuttled across for the
+        # multiply (same approach as kGAT). On CUDA/CPU it shares the model
+        # device.
+        self.sparse_device = resolve_sparse_device(self.device)
         self.adj_matrix = adj_matrix
         self.semantic_emb = semantic_emb
         self.user_semantic_emb = user_semantic_emb
@@ -82,7 +87,7 @@ class CoLaKG_model(BasicModel):
    
         self.f = nn.Sigmoid()
         self.Graph = self.dataset.getSparseGraph()
-        self.Graph = _move_graph(self.Graph, self.device)
+        self.Graph = _move_graph(self.Graph, self.sparse_device)
         self.semantic_map = nn.Linear(self.semantic_dim, self.latent_dim)
         self.user_semantic_map = nn.Linear(self.semantic_dim, self.latent_dim)
         print(f"lgn is already to go(drop_edge:{self.config['use_drop_edge']})")
@@ -212,14 +217,18 @@ class CoLaKG_model(BasicModel):
             g_droped = self.Graph    
         
         for layer in range(self.n_layers):
+            # The sparse adjacency lives on ``sparse_device`` (CPU when the model
+            # runs on MPS, which has no sparse-matmul kernel): shuttle the dense
+            # embeddings across for the multiply and back.
+            all_emb_sparse = all_emb.to(self.sparse_device)
             if self.A_split:
                 temp_emb = []
                 for f in range(len(g_droped)):
-                    temp_emb.append(torch.sparse.mm(g_droped[f], all_emb))
+                    temp_emb.append(torch.sparse.mm(g_droped[f], all_emb_sparse))
                 side_emb = torch.cat(temp_emb, dim=0)
-                all_emb = side_emb
+                all_emb = side_emb.to(self.device)
             else:
-                all_emb = torch.sparse.mm(g_droped, all_emb)
+                all_emb = torch.sparse.mm(g_droped, all_emb_sparse).to(self.device)
             embs.append(all_emb)
         embs = torch.stack(embs, dim=1)
         #print(embs.size())

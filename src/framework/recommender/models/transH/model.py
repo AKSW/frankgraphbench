@@ -1,15 +1,16 @@
-from framework.dataloader.graph.node import UserNode, ItemNode
-from ...recommender import Recommender
-
-from pykeen.pipeline import pipeline
-from pykeen.triples import TriplesFactory
-from pykeen.datasets import Dataset
-from sklearn.neighbors import NearestNeighbors
-
+import typing as t
 
 import numpy as np
 import torch
-import typing as t
+from pykeen.datasets import Dataset
+from pykeen.pipeline import pipeline
+from pykeen.triples import TriplesFactory
+from sklearn.neighbors import NearestNeighbors
+
+from framework.dataloader.graph.node import ItemNode, UserNode
+from framework.recommender.utils.device import resolve_device
+
+from ...recommender import Recommender
 
 """
     Recommender base class
@@ -33,6 +34,7 @@ class TransH(Recommender):
         evaluation_fallback: bool = True,
         all_recs: bool = False,
         triples: str = "all",
+        device: str = "auto",
     ):
         super().__init__(config)
         self.embedding_dim = embedding_dim
@@ -46,6 +48,7 @@ class TransH(Recommender):
         self.evaluation_fallback = evaluation_fallback
         self.all_recs = all_recs
         self.triples = triples
+        self.device = device
         self._triples = None
         self._embedding = {}
 
@@ -127,6 +130,7 @@ class TransH(Recommender):
             epochs = self.epochs,
             random_seed = self.seed,
             evaluation_fallback = self.evaluation_fallback,
+            device=resolve_device(self.device),
         )
         model = result.model
 
