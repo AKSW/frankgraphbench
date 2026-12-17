@@ -141,7 +141,7 @@ experiment:
         save_weights: True
       parameters:
         embedding_model: Qwen/Qwen3-Embedding-0.6B
-        embed_with: movie_title
+        embed_with: abstract
         iterations: 30
         mi: 0.5
     - name: ePHEN
