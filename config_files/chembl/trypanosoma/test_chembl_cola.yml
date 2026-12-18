@@ -46,7 +46,7 @@ experiment:
         item_name: compound
         model_host: http://mac.fritz.box:11434
         # model_name: medgemma:27b
-        model_name: medgemma2:27b
+        model_name: medgemma2:26b
         # emb_model_name: embeddinggemma-2:740m
         emb_model_name: embeddinggemma-biomed:740m
         # MANDATORY: item_system_prompt and user_system_prompt are required (no defaults).
