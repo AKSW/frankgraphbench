@@ -45,22 +45,24 @@ experiment:
       parameters:
         item_name: compound
         model_host: http://mac.fritz.box:11434
-        model_name: medgemma:27b
-        emb_model_name: embeddinggemma-2:740m
+        # model_name: medgemma:27b
+        model_name: medgemma2:27b
+        # emb_model_name: embeddinggemma-2:740m
+        emb_model_name: embeddinggemma-biomed:740m
         # MANDATORY: item_system_prompt and user_system_prompt are required (no defaults).
         # They are the instructions sent to the LLM and drive how it writes the
         # semantic descriptions (item and user) that are then embedded and used for
         # recommendations. Tune them to steer the generated descriptions.
         item_system_prompt: >-
-          Assume you are an expert in computational drug discovery to attack trypanosoma and related proteins.
+          Assume you are an expert in computational drug discovery to attack leishmania and related proteins.
           You will be given some information about a compound that might or not be effective against it.
           Based on this information and your world knowledge,
           please analyze and summarize the characteristics of this compound,
-          and if it would be effective against trypanosoma.
+          and if it would be effective against leishmania.
           Your response should be a coherent paragraph with no more than 200 words.
         user_system_prompt: >-
-          Assume you are an expert in computational drug discovery to attack trypanosoma and related proteins.
-          You will be given information about trypanosoma or a related protein.
+          Assume you are an expert in computational drug discovery to attack leishmania and related proteins.
+          You will be given information about leishmania or a related protein.
           Based on this information and your world knowledge,
           please analyze and summarize the characteristics of the organism or that single protein,
           and analyze what kind of compound could be effective to attack it.
@@ -90,6 +92,6 @@ experiment:
     metrics: [F-score, recall, precision, MAP, nDCG]
 
   report:
-    file: "experiment_results/chembl/test_chembl-trypanosoma_colakg.csv"
+    file: "experiment_results/chembl/test_chembl-trypanosoma_colakg_medgemma2.csv"
     execution_times:
-      file: "experiment_results/chembl/test_chembl-trypanosoma_colakg_times.csv"
+      file: "experiment_results/chembl/test_chembl-trypanosoma_colakg_medgemma2_times.csv"
