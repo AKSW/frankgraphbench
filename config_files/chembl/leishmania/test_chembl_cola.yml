@@ -49,6 +49,14 @@ experiment:
         model_name: medgemma2:26b
         # emb_model_name: embeddinggemma-2:740m
         emb_model_name: embeddinggemma-biomed:740m
+        # Ollama memory management for MLX-runner models (medgemma2): the
+        # runner's prefix cache grows per distinct prompt until the model is
+        # unloaded (ollama/ollama#16698, #19886, #19891). Periodic unloads
+        # reset it; the watchdog logs memory use and can cap it.
+        think: false           # don't let the model reason: faster, less memory
+        unload_every_n: 200    # unload after every 200 requests (~65 reloads total)
+        cache_write_every: 50  # persist responses/embeddings every 50 (resumable)
+        memory_limit_gb: 100   # emergency unload if the loaded model exceeds this
         # MANDATORY: item_system_prompt and user_system_prompt are required (no defaults).
         # They are the instructions sent to the LLM and drive how it writes the
         # semantic descriptions (item and user) that are then embedded and used for

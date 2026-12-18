@@ -260,6 +260,10 @@ Currently the supported Recommender System models are:
     - `validate_frac`: fraction of the training triples used for the internal validation.
     - `validate_seed`: seed for splitting the validation set.
     - `item_llm_limit` / `user_llm_limit`: optional cap on the number of LLM/embedding calls per target (`null` uses every node); useful for smoke-testing.
+    - `think`: explicit Ollama thinking control for the chat requests (`false` (default) disables reasoning, `true` forces it on, `null` omits the parameter and lets the server apply the model default). Ollama accepts `think` for every model and handles models without thinking support accordingly, so the default is safe everywhere.
+    - `unload_every_n`: (optional) unload the chat/embedding model after every N Ollama requests (`keep_alive: 0`). Models served by Ollama's MLX runner keep a prefix cache that grows per distinct prompt until the model is unloaded (ollama/ollama#16698, #17924, #19886, #19891), so a periodic unload bounds the memory growth of long generation runs at the cost of a model reload per cycle. `null` (default) disables it.
+    - `cache_write_every`: (optional) persist the LLM-response and embedding caches every N generated entries instead of only once at the end, so an interrupted run resumes from the partial cache instead of losing all its work. `null` (default) disables the incremental writes.
+    - `memory_watch_interval` / `memory_limit_gb`: (optional) watchdog that samples the loaded model's size (via `/api/ps`) and the system memory every N requests (default `25`) and logs them; when `memory_limit_gb` is set and the model's loaded size exceeds it, the model is unloaded as an emergency reset of the MLX prefix cache. Watchdog failures are logged and never abort the run.
     - `device`: execution device (`auto` (CUDA -> CPU), `cpu`, or `cuda`).
   - LLM response cache:
     - coLaKG sends item and user prompts to an LLM to produce semantic
@@ -325,6 +329,13 @@ Currently the supported Recommender System models are:
         (empty) cache**, forcing a fresh user generation; the old cache's file is left
         untouched. `walk_seed`, the split signature, and the fold index are also
         stored in the JSON and re-checked on load as defensive guards.
+    - *Embedding cache.* The embedding of a description depends only on the
+      embedding model and the response text, so the vectors are cached on disk
+      under the sha256 of each input text --
+      `caches/<dataset>/colakg-cache/<emb_model>-embeddings.json` -- and reused
+      across folds and runs: every fold re-embeds the same item responses, and
+      with this cache each distinct text is embedded exactly once. A different
+      `emb_model_name` points at a different (absent) file.
     - *When the cache is regenerated.* Before every run the cache is checked and
         reused when present. A cached file is reused only when it matches the current
         run; it is regenerated automatically when any of the following holds:

@@ -237,6 +237,10 @@ class CoLaKG_model(BasicModel):
         return users, items
     
     def getUsersRating(self, users):
+        # Callers (e.g. Procedure.Test) may hand over tensors built on the CPU;
+        # put every index on the resolved model device (cuda -> mps -> cpu) so
+        # the lookups below never mix devices.
+        users = users.to(self.device)
         all_users, all_items = self.computer()
         users_emb = all_users[users.long()]
         items_emb = all_items
@@ -244,6 +248,14 @@ class CoLaKG_model(BasicModel):
         return rating
 
     def getEmbedding(self, users, pos_items, neg_items):
+        # The BPR sampler (Procedure.BPR_train_original) builds its batch
+        # tensors from numpy on the CPU; put every index on the resolved model
+        # device (cuda -> mps -> cpu) so the embedding lookups never mix
+        # devices -- nn.Embedding/index_select is strict about it, and the
+        # plain lookups below must agree on one device across backends.
+        users = users.to(self.device)
+        pos_items = pos_items.to(self.device)
+        neg_items = neg_items.to(self.device)
         all_users, all_items = self.computer()
         users_emb = all_users[users]
         pos_emb = all_items[pos_items]
@@ -282,6 +294,10 @@ class CoLaKG_model(BasicModel):
         return loss, reg_loss
        
     def forward(self, users, items):
+        # Put the indices on the resolved model device (cuda -> mps -> cpu) so
+        # the lookups never mix devices.
+        users = users.to(self.device)
+        items = items.to(self.device)
         # compute embedding
         all_users, all_items = self.computer()
         # print('forward')
