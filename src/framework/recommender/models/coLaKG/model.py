@@ -337,9 +337,17 @@ class CoLaKG(Recommender):
              client, "user",
              self.__build_input_user, self.user_system_prompt, self.user_llm_limit,
         )
+        # Every response has been generated, so the chat model is no longer
+        # needed; unload it to free its memory before embedding starts.
+        self._unload_ollama_model(client, self.model_name,
+                                  reason="all responses generated")
 
         semantic_embs_items_dict = self.__get_emb_ollama(client, llm_responses_items_dict, "item", count_limit=self.item_llm_limit)
         semantic_embs_users_dict = self.__get_emb_ollama(client, llm_responses_users_dict, "user", count_limit=self.user_llm_limit)
+        # Every response has been embedded, so the embedding model is no longer
+        # needed; unload it to free its memory.
+        self._unload_ollama_model(client, self.emb_model_name,
+                                  reason="all embeddings generated")
 
         print("pre-training finished...")
 
@@ -678,7 +686,7 @@ class CoLaKG(Recommender):
             yield node, response["message"]["content"]
 
     def _ollama_request_hooks(self, client: Client, model_name: str, count: int):
-        """Post-request housekeeping shared by the chat and embedding loops.
+        """Post-request housekeeping for the chat loop.
 
         ``count`` is the 1-based index of the request just served. Two bounds
         on the MLX runner's per-distinct-prompt memory accumulation (which only
@@ -725,10 +733,11 @@ class CoLaKG(Recommender):
     def __get_emb_ollama(self, client: Client, llm_responses_dict: dict, target_type: str, count_limit: int | None = None):
         """Embed each LLM response directly with the embedding model.
 
-        Embedding is fast, so the vectors are not cached on disk. Only the
-        first ``count_limit`` responses are embedded (the same truncation the
-        LLM response selection applies). The unload/watchdog hooks run after
-        every request to bound the memory growth of MLX-runner models.
+        Embedding is fast, so the vectors are not cached on disk and no periodic
+        unload or memory watchdog is applied: the model runs from the first to the
+        last request and the caller unloads it once every response is embedded.
+        Only the first ``count_limit`` responses are embedded (the same truncation
+        the LLM response selection applies).
         """
         semantic_embs_dict = {}
         total = len(llm_responses_dict) if count_limit is None else min(count_limit, len(llm_responses_dict))
@@ -739,7 +748,6 @@ class CoLaKG(Recommender):
             if count_limit is not None and count > count_limit:
                 break
             response = client.embed(model=self.emb_model_name, input=llm_responses_dict[node])
-            self._ollama_request_hooks(client, self.emb_model_name, count)
             try:
                 semantic_embs_dict[node] = response["embeddings"][0]
             except (IndexError, KeyError) as e:
