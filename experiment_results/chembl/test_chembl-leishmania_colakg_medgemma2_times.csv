@@ -1,0 +1,2 @@
+model,fold-1_execution_time,fold-2_execution_time,fold-3_execution_time,fold-4_execution_time,fold-5_execution_time,execution_time_mean,execution_time_std
+CoLaKG;model=medgemma2:26b;emb_model=embeddinggemma-biomed:740m;walk_len=10 (CPU: Apple M3 Ultra; RAM: 256GB; GPUs: []),43918.303977012634,342.0783791542053,335.3658390045166,337.8997211456299,335.6007800102234,9053.849739265443,17432.227285575696
