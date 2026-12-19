@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -88,10 +87,10 @@ class CoLaKG(Recommender):
             # periodic unload bounds the memory growth of long generation runs
             # at the cost of a model reload per cycle. None disables it.
             unload_every_n: int | None = None,
-            # Persist the LLM-response and embedding caches every N generated
-            # entries instead of only once at the end, so an interrupted run
-            # resumes from the partial cache instead of losing all its work.
-            # None disables the incremental writes.
+            # Persist the LLM-response cache every N generated entries instead
+            # of only once at the end, so an interrupted run resumes from the
+            # partial cache instead of losing all its work. None disables the
+            # incremental writes.
             cache_write_every: int | None = None,
             # Watchdog: sample the loaded model's size (via /api/ps) and system
             # memory every N requests and log them; when memory_limit_gb is set
@@ -339,8 +338,8 @@ class CoLaKG(Recommender):
              self.__build_input_user, self.user_system_prompt, self.user_llm_limit,
         )
 
-        semantic_embs_items_dict = self._get_or_cache_embeddings(client, llm_responses_items_dict, "item", count_limit=self.item_llm_limit)
-        semantic_embs_users_dict = self._get_or_cache_embeddings(client, llm_responses_users_dict, "user", count_limit=self.user_llm_limit)
+        semantic_embs_items_dict = self.__get_emb_ollama(client, llm_responses_items_dict, "item", count_limit=self.item_llm_limit)
+        semantic_embs_users_dict = self.__get_emb_ollama(client, llm_responses_users_dict, "user", count_limit=self.user_llm_limit)
 
         print("pre-training finished...")
 
@@ -723,86 +722,28 @@ class CoLaKG(Recommender):
         except Exception as e:
             print(f"[watchdog] warning: could not sample memory at req={count}: {e}")
 
-    def _embedding_cache_path(self) -> str:
-        # <repo_root>/caches/<dataset>/colakg-cache/<emb_model>-embeddings.json
-        # The embedding of a text is a pure function of (embedding model, text),
-        # so vectors are stored under the sha256 of the input text: the same
-        # response text -- e.g. the item responses re-embedded by every fold --
-        # is embedded exactly once, and a different embedding model points at a
-        # different (absent) file.
-        filename = f"{self._sanitize_name(self.emb_model_name)}-embeddings.json"
-        return os.path.join(self._cache_dir(), filename)
+    def __get_emb_ollama(self, client: Client, llm_responses_dict: dict, target_type: str, count_limit: int | None = None):
+        """Embed each LLM response directly with the embedding model.
 
-    def _load_embedding_cache(self) -> dict:
-        """Load the embedding cache (text hash -> vector), or {} when absent,
-        unreadable, or produced by a different embedding model."""
-        path = self._embedding_cache_path()
-        if not os.path.exists(path):
-            return {}
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                cache = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            print(f"Warning: could not read embedding cache '{path}': {e}. Regenerating.")
-            return {}
-        if cache.get("emb_model") != self.emb_model_name or not isinstance(cache.get("embeddings"), dict):
-            print(f"Embedding-model mismatch for '{path}': regenerating.")
-            return {}
-        return cache["embeddings"]
-
-    def _write_embedding_cache(self, embeddings: dict):
-        path = self._embedding_cache_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        payload = {"emb_model": self.emb_model_name, "embeddings": embeddings}
-        # Compact JSON: the file holds one vector per distinct response text
-        # (large at full scale), so it is written without indentation.
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, separators=(",", ":"), ensure_ascii=False)
-
-    def _get_or_cache_embeddings(self, client: Client, llm_responses_dict: dict,
-                                 target_type: str, count_limit: int | None = None):
-        """Embed each LLM response, reusing cached vectors by input-text hash.
-
-        Only the first ``count_limit`` responses are embedded (the same
-        truncation the response selection applies). Vectors are rounded to 6
-        decimals -- far beyond what the cosine similarities need -- to keep the
-        cache file small.
+        Embedding is fast, so the vectors are not cached on disk. Only the
+        first ``count_limit`` responses are embedded (the same truncation the
+        LLM response selection applies). The unload/watchdog hooks run after
+        every request to bound the memory growth of MLX-runner models.
         """
-        embeddings = self._load_embedding_cache()
         semantic_embs_dict = {}
         total = len(llm_responses_dict) if count_limit is None else min(count_limit, len(llm_responses_dict))
-        n_new = 0
-        n_requests = 0
-        since_write = 0
-        for count, (node, text) in tqdm(
-             enumerate(llm_responses_dict.items(), start=1),
+        for count, node in tqdm(
+             enumerate(llm_responses_dict, start=1),
              total=total,
              desc=f"generating embedding for '{target_type}' with model {self.emb_model_name}..."):
             if count_limit is not None and count > count_limit:
                 break
-            key = hashlib.sha256(text.encode("utf-8")).hexdigest()
-            if key not in embeddings:
-                n_requests += 1
-                response = client.embed(model=self.emb_model_name, input=text)
-                self._ollama_request_hooks(client, self.emb_model_name, n_requests)
-                try:
-                    vector = response["embeddings"][0]
-                except (IndexError, KeyError) as e:
-                    print(f"error: {e}")
-                    print(response)
-                    continue
-                vector = [round(float(x), 6) for x in vector]
-                embeddings[key] = vector
-                n_new += 1
-                since_write += 1
-                if self.cache_write_every and since_write >= self.cache_write_every:
-                    self._write_embedding_cache(embeddings)
-                    print(f"  [cache] persisted {len(embeddings)} embeddings so far (incremental write)")
-                    since_write = 0
-            semantic_embs_dict[node] = embeddings[key]
+            response = client.embed(model=self.emb_model_name, input=llm_responses_dict[node])
+            self._ollama_request_hooks(client, self.emb_model_name, count)
+            try:
+                semantic_embs_dict[node] = response["embeddings"][0]
+            except (IndexError, KeyError) as e:
+                print(f"error: {e}")
+                print(response)
 
-        if n_new:
-            self._write_embedding_cache(embeddings)
-            print(f"Saved embedding cache ({n_new} new vectors, {n_requests} embed requests) "
-                  f"to {self._embedding_cache_path()}")
         return semantic_embs_dict
