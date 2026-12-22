@@ -1,14 +1,12 @@
+import numpy as np
+from gensim.models.word2vec import Word2Vec
+from sklearn.neighbors import NearestNeighbors
+
 from framework.dataloader.graph.node import UserNode
+
 from ...recommender import Recommender
 from ...utils.walker import parallel_random_walks_streaming
 
-import numpy as np
-import networkx as nx
-from gensim.models.word2vec import Word2Vec
-from sklearn.neighbors import NearestNeighbors
-from copy import deepcopy
-
-from ....dataloader.graph.node import ItemNode
 
 class DeepWalkBased(Recommender):
     def __init__(
@@ -143,17 +141,6 @@ class DeepWalkBased(Recommender):
             # The corpus files are no longer needed once the embeddings are
             # extracted; remove them (idempotent, and safe on error).
             corpus.close()
-    
-    # def _convert_node_labels_to_integer(self, G):
-    #     N = G.number_of_nodes()
-    #     mapping = dict(zip(G.nodes(), range(0, N)))
-    #     nx.relabel_nodes(G, mapping, copy=False)
-    #     nx.set_node_attributes(G, {v: k for k, v in mapping.items()}, 'old_label')
-
-    def _convert_back(self, G):
-        mapping = {node: G.nodes[node]['old_label'] for node in G.nodes()}
-        nx.relabel_nodes(G, mapping, copy=False)
-        nx.set_node_attributes(G, {v: k for k, v in mapping.items()}, 'old_label')
 
     def _get_n_neighbors(self, users, items, top_k):
         n_neighbors = 0
@@ -163,8 +150,7 @@ class DeepWalkBased(Recommender):
             max_recs = 0
             for user in users:
                 rated_items = self.G_train.get_user_rated_items(user)
-                if len(rated_items) > max_recs:
-                    max_recs = len(rated_items)
+                max_recs = max(max_recs, len(rated_items))
             n_neighbors = min(max_recs + top_k, len(items))
         
         return n_neighbors

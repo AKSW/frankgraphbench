@@ -1,8 +1,10 @@
-# Code extracted from: https://raw.githubusercontent.com/benedekrozemberczki/karateclub/master/karateclub/utils/walker.py
+# The Node2Vec second-order walk maths (the p/q transition probabilities)
+# follows karateclub's walker
+# (https://github.com/benedekrozemberczki/karateclub); the parallel and
+# streaming machinery below is original to this project.
 
 import atexit
 import os
-import random
 import tempfile
 import warnings
 from collections.abc import Callable
@@ -327,7 +329,10 @@ def _try_shared_walk_block(graph, start_nodes, biased):
             weight_fn = _get_weight_fn(graph)
             pos = indptr[:n].copy()
             for i, node in enumerate(nodes):
-                w = weight_fn(graph.edges(node))
+                # ``data=True``: the weight extraction reads the edge data
+                # dict (``edge[-1]["weight"]``), which a bare ``(u, v)``
+                # pair does not carry.
+                w = weight_fn(graph.edges(node, data=True))
                 weights[pos[i]:pos[i] + len(w)] = w
                 pos[i] += len(w)
         for i, node in enumerate(start_nodes):
@@ -417,6 +422,52 @@ def _shm_walk_worker(task):
         shm.close()
 
 
+def _biased_probabilities(cur_n, cur_w, prev_node, prev_n, p: float, q: float):
+    """Node2Vec second-order transition weights for a single hop.
+
+    The vectorised replacement for the ``np.piecewise`` expression this walk
+    used to run: the neighbour equal to ``prev_node`` gets weight ``w / p``
+    (return), neighbours of ``prev_node`` get ``w`` (inner), every other
+    neighbour gets ``w / q``; on the first hop (``prev_node is None``) all
+    neighbours get ``w / q``. Only element-wise operations are used, so the
+    values match what the piecewise form produced, and the membership test is
+    an exact integer/set comparison (no ``np.isin`` sort). ``cur_n`` may be an
+    integer or an object array (Node labels on the legacy path); the set of
+    the previous neighbourhood hashes both kinds by value.
+
+    One deliberate deviation from the old ``np.piecewise`` expression: when a
+    neighbour is *both* the previous node and a member of the previous
+    neighbourhood (i.e. the previous node carries a self-loop), the piecewise
+    form let the ``isin`` condition overwrite the return weight, while this
+    gives the return edge ``w / p`` -- the Node2Vec semantics (``x == t``
+    always draws ``1/p``). The two agree whenever the previous node has no
+    self-loop, which every real walk in a user/item graph satisfies.
+    """
+    if prev_node is None:
+        return cur_w / q
+    prev_mask = cur_n == prev_node
+    prev_set = set(prev_n.tolist())
+    inner = np.array([nb in prev_set for nb in cur_n.tolist()], dtype=bool)
+    return np.where(prev_mask, cur_w / p, np.where(inner, cur_w, cur_w / q))
+
+
+def _biased_draw(rng, norm_probability):
+    """Draw one neighbour index from ``norm_probability`` (weighted step).
+
+    The replacement for ``rng.choice(..., p=...)``: a cumulative sum, a
+    single uniform draw and a binary search. It consumes exactly one
+    ``rng.random()`` per call -- like ``Generator.choice`` does -- and clips
+    the index for the float edge case where the draw lands at or above the
+    last CDF entry. The same helper is used by every walk path, so the draws
+    are path-independent.
+    """
+    cdf = norm_probability.cumsum()
+    idx = int(cdf.searchsorted(rng.random(), side="right"))
+    if idx >= len(cdf):
+        idx = len(cdf) - 1
+    return idx
+
+
 def _do_walk_shared(indptr, indices, weights, node, walk_len: int,
                     biased: bool, p: float, q: float, rng) -> list:
     """A single truncated random walk over the shared CSR arrays.
@@ -450,17 +501,11 @@ def _do_walk_shared(indptr, indices, weights, node, walk_len: int,
             # Dead end: stop early.
             break
         current_node_neighbors = indices[lo:hi]
-        probability = np.piecewise(
-            weights[lo:hi],
-            [
-                current_node_neighbors == previous_node,
-                np.isin(current_node_neighbors, previous_node_neighbors),
-            ],
-            [lambda w: w / p, lambda w: w, lambda w: w / q],
-        )
+        probability = _biased_probabilities(
+            current_node_neighbors, weights[lo:hi], previous_node,
+            previous_node_neighbors, p, q)
         norm_probability = probability / sum(probability)
-        walk.append(int(rng.choice(current_node_neighbors, size=1,
-                                   p=norm_probability)[0]))
+        walk.append(int(current_node_neighbors[_biased_draw(rng, norm_probability)]))
         previous_node_neighbors = current_node_neighbors
         previous_node = current
 
@@ -545,92 +590,47 @@ def _do_walk(graph, node, walk_len: int, p: float, q: float, biased: bool, rng) 
             walk.append(rng.choice(neighbors))
         return walk
 
-    edge_fn = _get_edge_fn(graph)
-    weight_fn = _get_weight_fn(graph)
+    # Weighted graphs need the edge data; unweighted ones (the framework's
+    # case -- rating edges carry ``rating``, not ``weight``) only need the
+    # neighbour sequence, which ``graph.neighbors`` yields in the same order
+    # ``graph.edges(node)`` would, so the walk is unchanged either way.
+    weighted = nx.classes.function.is_weighted(graph)
+    if weighted:
+        edge_fn = _get_edge_fn(graph)
+        weight_fn = _get_weight_fn(graph)
     previous_node = None
     previous_node_neighbors = []
     for _ in range(walk_len):
         current_node = walk[-1]
-        edges = edge_fn(current_node)
-        if not edges:
-             # Dead end: stop early.
-            break
-        current_node_neighbors = np.array([edge[1] for edge in edges])
-        weights = weight_fn(edges)
-        probability = np.piecewise(
-            weights,
-            [
-                current_node_neighbors == previous_node,
-                np.isin(current_node_neighbors, previous_node_neighbors),
-            ],
-            [lambda w: w / p, lambda w: w, lambda w: w / q],
-        )
+        if weighted:
+            edges = edge_fn(current_node)
+            if not edges:
+                 # Dead end: stop early.
+                break
+            current_node_neighbors = np.array([edge[1] for edge in edges])
+            weights = weight_fn(edges)
+        else:
+            current_node_neighbors = np.array(list(graph.neighbors(current_node)))
+            if not len(current_node_neighbors):
+                 # Dead end: stop early.
+                break
+            weights = np.ones(len(current_node_neighbors))
+        probability = _biased_probabilities(
+            current_node_neighbors, weights, previous_node,
+            previous_node_neighbors, p, q)
         norm_probability = probability / sum(probability)
-        walk.append(rng.choice(current_node_neighbors, size=1, p=norm_probability)[0])
+        walk.append(current_node_neighbors[_biased_draw(rng, norm_probability)])
         previous_node_neighbors = current_node_neighbors
         previous_node = current_node
 
     return walk
 
 
-class RandomWalker:
-    """
-    Class to do fast first-order random walks.
-
-    Args:
-        walk_length (int): Number of random walks.
-        walk_number (int): Number of nodes in truncated walk.
-    """
-
-    def __init__(self, walk_length: int, walk_number: int):
-        self.walk_length = walk_length
-        self.walk_number = walk_number
-
-    def do_walk(self, node: int) -> list[str]:
-        """
-        Doing a single truncated random walk from a source node.
-
-        Arg types:
-            * **node** *(int)* - The source node of the random walk.
-
-        Return types:
-            * **walk** *(list of strings)* - A single truncated random walk.
-        """
-        walk: list[int] = [node]
-        for _ in range(self.walk_length - 1):
-            nebs = [node for node in self.graph.neighbors(walk[-1])]
-            if len(nebs) > 0:
-                walk = walk + random.sample(nebs, 1)
-        walk = [str(w) for w in walk]
-        return walk
-
-    def do_walks(self, graph):
-        """
-        Doing a fixed number of truncated random walk from every node in the graph.
-
-        Arg types:
-            * **graph** *(NetworkX graph)* - The graph to run the random walks on.
-        """
-        self.walks: list[list[str]] = []
-        self.graph = graph
-        for node in tqdm(self.graph.nodes()):
-            for _ in range(self.walk_number):
-                walk_from_node = self.do_walk(node)
-                self.walks.append(walk_from_node)
-
-
-def _check_value(value, name):
-    try:
-        _ = 1 / value
-
-    except ZeroDivisionError:
-        raise ValueError(
-            f"The value of {name} is too small " f"or zero to be used in 1/{name}."
-        )
-
-
 def _undirected(node, graph) -> list[tuple]:
-    edges = graph.edges(node)
+    # ``data=True`` so the view yields ``(u, v, data)`` triples: the biased
+    # walk's weight extraction reads ``edge[-1]["weight"]``, which needs the
+    # data dict (a bare ``(u, v)`` pair made weighted graphs crash here).
+    edges = graph.edges(node, data=True)
 
     return edges
 
@@ -662,91 +662,6 @@ def _get_weight_fn(graph) -> Callable:
     fn = _weighted if nx.classes.function.is_weighted(graph) else _unweighted
 
     return fn
-
-
-class BiasedRandomWalker:
-    """
-    Class to do biased second order random walks.
-
-    Args:
-        walk_length (int): Number of random walks.
-        walk_number (int): Number of nodes in truncated walk.
-        p (float): Return parameter (1/p transition probability) to move towards previous node.
-        q (float): In-out parameter (1/q transition probability) to move away from previous node.
-    """
-
-    walks: list
-    graph: nx.classes.graph.Graph
-    edge_fn: Callable
-    weight_fn: Callable
-
-    def __init__(self, walk_length: int, walk_number: int, p: float, q: float):
-        self.walk_length = walk_length
-        self.walk_number = walk_number
-
-        _check_value(p, "p")
-        self.p = p
-
-        _check_value(q, "q")
-        self.q = q
-
-    def do_walk(self, node: int) -> list[str]:
-        """
-        Doing a single truncated second order random walk from a source node.
-
-        Arg types:
-            * **node** *(int)* - The source node of the random walk.
-
-        Return types:
-            * **walk** *(list of strings)* - A single truncated random walk.
-        """
-        walk = [node]
-        previous_node = None
-        previous_node_neighbors = []
-        for _ in range(self.walk_length - 1):
-            current_node = walk[-1]
-            edges = self.edge_fn(current_node)
-            current_node_neighbors = np.array([edge[1] for edge in edges])
-
-            weights = self.weight_fn(edges)
-            probability = np.piecewise(
-                weights,
-                [
-                    current_node_neighbors == previous_node,
-                    np.isin(current_node_neighbors, previous_node_neighbors),
-                ],
-                [lambda w: w / self.p, lambda w: w / 1, lambda w: w / self.q],
-            )
-
-            norm_probability = probability / sum(probability)
-            selected = np.random.choice(current_node_neighbors, 1, p=norm_probability)[
-                0
-            ]
-            walk.append(selected)
-
-            previous_node_neighbors = current_node_neighbors
-            previous_node = current_node
-
-        walk = [str(w) for w in walk]
-        return walk
-
-    def do_walks(self, graph) -> None:
-        """
-        Doing a fixed number of truncated random walk from every node in the graph.
-
-        Arg types:
-            * **graph** *(NetworkX graph)* - The graph to run the random walks on.
-        """
-        self.walks = []
-        self.graph = graph
-
-        self.edge_fn = _get_edge_fn(graph)
-        self.weight_fn = _get_weight_fn(graph)
-
-        for node in tqdm(self.graph.nodes()):
-            for _ in range(self.walk_number):
-                walk_from_node = self.do_walk(node)
-                self.walks.append(walk_from_node)
 
 
 # ---------------------------------------------------------------------------
