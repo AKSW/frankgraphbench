@@ -9,6 +9,7 @@ from sklearn.neighbors import NearestNeighbors
 
 from framework.dataloader.graph.node import ItemNode, UserNode
 from framework.recommender.utils.device import resolve_device
+from framework.recommender.utils.triples import as_string_triples
 
 from ...recommender import Recommender
 
@@ -110,7 +111,7 @@ class TuckER(Recommender):
 
     def fit(self):
         triples = TriplesFactory.from_labeled_triples(
-            self._triples[["head", "relation", "tail"]].values,
+            as_string_triples(self._triples[["head", "relation", "tail"]]).values,
             create_inverse_triples=False,
             entity_to_id=None,
             relation_to_id=None,

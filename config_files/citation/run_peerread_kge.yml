@@ -3,23 +3,23 @@ experiment:
     name: peerread
     item: # infos related to item dataset (mandatory, at least item_id)
       path: datasets/peerread/processed/item.csv
-      extra_features: # number columns don't work with translation model
+      extra_features:
         - title
         - abstract
         - venue
-        # - year # number
+        - year # number
         - authors
     # features(columns) beside item_id to be used
     user: # mandatory (at least user_id)
       path: datasets/peerread/processed/user.csv
-      extra_features: # number columns don't work with translation model
+      extra_features:
         - venue
-        # - year # number
+        - year
         - authors
     ratings: # mandatory (at least [user_id, item_id, rating])
       path: datasets/peerread/processed/rating.csv
       timestamp: False
-      # extra_features: # number columns don't work with translation model
+      # extra_features:
       #   - mask_context
 
   preprocess:
