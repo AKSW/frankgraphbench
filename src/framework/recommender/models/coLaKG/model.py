@@ -325,7 +325,7 @@ class CoLaKG(Recommender):
         client = Client(host=self.model_host)
 
         # Get (or reuse cached) LLM responses for items and users, then embed
-        # them. The cache lives under caches/<dataset>/colakg-cache/ at the
+        # them. The cache lives under caches/colakg-cache/<dataset>/ at the
         # repository root (a sibling of datasets/ and src/); it is keyed by the
         # LLM model and target type -- and, for users, the walk seed, split, and
         # fold -- see _get_or_cache_responses.
@@ -377,7 +377,7 @@ class CoLaKG(Recommender):
         return self._sanitize_name(canonical)
 
     def _cache_dir(self) -> str:
-        # <repo_root>/caches/<dataset>/colakg-cache
+        # <repo_root>/caches/colakg-cache/<dataset>
         # repo root = 5 levels up from this file (one level behind src/), so the
         # cache lives at the same level as the top-level datasets/ and src/
         # folders rather than inside the source tree (the cache is data, not
@@ -386,8 +386,7 @@ class CoLaKG(Recommender):
         repo_root = os.path.abspath(
              os.path.join(os.path.dirname(__file__), os.pardir, os.pardir, os.pardir, os.pardir, os.pardir)
         )
-        caches_root = os.path.join(repo_root, "caches", self._dataset_name())
-        return os.path.join(caches_root, "colakg-cache")
+        return os.path.join(repo_root, "caches", "colakg-cache", self._dataset_name())
 
     def _cache_path(self, target_type: str) -> str:
         # The user prompts depend on the random-walk seed *and* on the split that

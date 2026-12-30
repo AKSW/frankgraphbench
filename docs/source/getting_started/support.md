@@ -273,8 +273,8 @@ Currently the supported Recommender System models are:
         because the cache is generated data rather than code:
 
         ```
-        caches/<dataset>/colakg-cache/<llm_model>-item.json
-        caches/<dataset>/colakg-cache/<llm_model>-user-walkseed-<walk_seed>-split-<split>-fold-<fold>.json
+        caches/colakg-cache/<dataset>/<llm_model>-item.json
+        caches/colakg-cache/<dataset>/<llm_model>-user-walkseed-<walk_seed>-split-<split>-fold-<fold>.json
         ```
 
         where `<llm_model>` is the chat model name (e.g. `qwen3:1.7b` becomes
@@ -324,7 +324,7 @@ Currently the supported Recommender System models are:
         `dataset`, `model_name`, `item_system_prompt`/`user_system_prompt`,
         `walk_seed`, **the `split` block**, **and the fold** -- the run will load the
         matching `colakg-cache` file and skip the LLM calls. The user cache path is
-        `caches/<dataset>/colakg-cache/<llm_model>-user-walkseed-<walk_seed>-split-<split>-fold-<fold>.json`,
+        `caches/colakg-cache/<dataset>/<llm_model>-user-walkseed-<walk_seed>-split-<split>-fold-<fold>.json`,
         so **changing the walk seed, the split, or the fold selects a different
         (empty) cache**, forcing a fresh user generation; the old cache's file is left
         untouched. `walk_seed`, the split signature, and the fold index are also
