@@ -180,3 +180,5 @@ experiment:
     file: "experiment_results/citation/refseer_kge.csv"
     execution_times:
       file: "experiment_results/citation/refseer_kge_times.csv"
+    execution_cache:
+      file: "caches/citation/refseer_kge.json"
