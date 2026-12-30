@@ -9,6 +9,7 @@ from sklearn.neighbors import NearestNeighbors
 
 from framework.dataloader.graph.node import ItemNode, UserNode
 from framework.recommender.utils.device import resolve_device
+from framework.recommender.utils.pykeen_eval import resolve_evaluator
 from framework.recommender.utils.triples import as_string_triples
 
 from ...recommender import Recommender
@@ -114,6 +115,11 @@ class ComplEx(Recommender):
         dataset = Dataset.from_tf(triples, ratios=[0.95, 0.05, 0.0])
         entity_to_id = dataset.entity_to_id
 
+        device = resolve_device(self.device)
+        evaluator, evaluator_kwargs = resolve_evaluator(
+            device, triples.num_entities, self.embedding_dim
+        )
+
         result = pipeline(
             dataset=dataset,
             model="ComplEx",
@@ -127,7 +133,9 @@ class ComplEx(Recommender):
             epochs = self.epochs,
             random_seed = self.seed,
             evaluation_fallback= self.evaluation_fallback,
-            device=resolve_device(self.device),
+            device=device,
+            evaluator=evaluator,
+            evaluator_kwargs=evaluator_kwargs,
         )
         model = result.model
 
