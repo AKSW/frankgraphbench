@@ -359,9 +359,17 @@ experiment:
   # ...
   report:
     file: "experiment_results/ml100k_enriched/run1.csv"
+    execution_times:
+      file: "experiment_results/ml100k_enriched/run1_times.csv"
+    execution_cache:
+      file: "caches/ml-100k/run1.json"
 ```
 
 Where,
 
 - `report`: specifies the report metadata (mandatory)
   - `file`: **_.csv_** filename of the experiment report. (mandatory)
+  - `execution_times`: (optional) summarizes the execution time of each model on each fold into a **_.csv_** file.
+    - `file`: **_.csv_** filename of the execution-times report. (mandatory when `execution_times` is present)
+  - `execution_cache`: (optional) enables a disk cache of the experiment results, which makes interrupted runs resumable. Every completed model-fold result (metric values and execution time) is saved to the cache file right after it is produced; re-running the same configuration reuses the stored results instead of retraining, so an experiment interrupted by a crash or a manual stop continues from where it stopped instead of redoing finished work. Deleting the cache file -- or changing the `dataset`, `preprocess`, `split` or `evaluation` configuration -- starts the experiment over.
+    - `file`: **_.json_** filename of the results cache. (mandatory when `execution_cache` is present)

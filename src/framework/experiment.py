@@ -10,6 +10,7 @@ import yaml
 
 from .dataloader.dataloader import load, preprocess, split
 from .evaluator.metric2class import metric2class
+from .execution_cache import ExecutionCache, model_fingerprint, run_fingerprint
 from .recommender.model2class import model2class
 from .reporter.report import ExecutionTimesReporter, Reporter
 
@@ -49,9 +50,22 @@ def run(config_path):
         metric_instance = metric_class(k, relevance_threshold)
         eval_metrics.append(metric_instance)
 
+    # Optional disk cache of the (model, fold) results: when the report block
+    # configures an execution_cache file, every completed result is persisted
+    # right after it is produced, and a re-run of the same configuration reuses
+    # the stored results instead of retraining -- so an experiment interrupted
+    # by a crash or a manual stop continues from where it stopped.
+    # See execution_cache.py for the on-disk format and the validation rules.
+    execution_cache = None
+    execution_cache_config = experiment['report'].get('execution_cache') or {}
+    cache_file = execution_cache_config.get('file')
+    if cache_file:
+        execution_cache = ExecutionCache(cache_file, run_fingerprint(experiment))
+
     # Loop over dataset (specially if its a k-fold split)
     model_metrics = defaultdict(list)
     model_execution_times = defaultdict(list)
+    metric_names = [metric.name() for metric in eval_metrics]
     for fold, dataset in enumerate(split(G, **experiment['split'])):
         print(f'{fold+1}-Fold: evaluating model ...')
         print(G.info()) 
@@ -62,25 +76,43 @@ def run(config_path):
             module_name, class_name = _load_model_class(model_config['name'])
             model = getattr(importlib.import_module(module_name), class_name)
             model = model(model_config['config'], **model_config['parameters'])
-            
-            # Training model
-            G_train, ratings_train = dataset.get_train_data()
-            print(f'Training model: {model.name()}...')
 
-            model.train(G_train, ratings_train)
-            # Getting recomendations
-            # From this data I can evaluate the result for validation and test data
-            recs = model.get_recommendations(k=k)
-            
-            ratings_test = dataset.get_test_data()
+            # Reuse the cached result for this (model, fold) pair when the
+            # execution cache holds one; the cached execution time is the
+            # original one, measured when the model really ran.
+            cached_result = None
+            if execution_cache is not None:
+                cached_result = execution_cache.get(
+                    model_fingerprint(model_config), fold + 1, metric_names)
+            if cached_result is not None:
+                metric_vals, execution_time = cached_result
+                print(f'Resuming {model.name()} (fold {fold + 1}) from execution cache')
+            else:
+                # Training model
+                G_train, ratings_train = dataset.get_train_data()
+                print(f'Training model: {model.name()}...')
 
-            model_execution_times[model.name()].append(time.time() - start_time)
+                model.train(G_train, ratings_train)
+                # Getting recomendations
+                # From this data I can evaluate the result for validation and test data
+                recs = model.get_recommendations(k=k)
 
-            metric_vals = []
-            for metric in eval_metrics:
-                metric_val = metric.eval(ratings_test, recs) 
-                print(f'{metric.name()}: {metric_val}')
-                metric_vals.append(metric_val)
+                ratings_test = dataset.get_test_data()
+
+                execution_time = time.time() - start_time
+
+                metric_vals = []
+                for metric in eval_metrics:
+                    metric_val = metric.eval(ratings_test, recs) 
+                    print(f'{metric.name()}: {metric_val}')
+                    metric_vals.append(metric_val)
+
+                if execution_cache is not None:
+                    execution_cache.put(
+                        model_fingerprint(model_config), fold + 1,
+                        model.name(), metric_names, metric_vals, execution_time)
+
+            model_execution_times[model.name()].append(execution_time)
 
             print(f'Execution time: {model_execution_times[model.name()][-1]}s')
 
